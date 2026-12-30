@@ -63,13 +63,26 @@ enum ArchiveCheck {
         guard localDirectory(source), localDirectory(archive), source.path != archive.path else {
             return "未核验，请选择两个不同的本地目录。"
         }
-        guard let reply = SystemTool.run(["/usr/bin/python3", "-I", "-B", "-c", BatchScript.code, "--batch",
-                                          source.path, archive.path], timeout: 120),
-              [0, 1].contains(reply.status), let text = String(data: reply.data, encoding: .utf8),
-              text.hasPrefix("SpinLab｜封存副本 ") else {
-            return "未核验，工具不可用、异常退出或超时（120 秒）。"
+        let reply = SystemTool.run(["/usr/bin/python3", "-I", "-B", "-c", BatchScript.code, "--batch",
+                                    source.path, archive.path], timeout: 120)
+        return summary(reply)
+    }
+
+    static func summary(_ reply: SystemTool.Reply?) -> String {
+        let unknown = "未核验，工具不可用、超时（120 秒）或结果异常。"
+        guard let reply, let text = String(data: reply.data, encoding: .utf8) else { return unknown }
+        // Accept only a complete batch-only response paired with its expected exit code.
+        let baseline = "字节一致，符合 root 只读基线"
+        let writable = "字节一致，副本权限未达标"
+        let exposed = "，上层路径未受保护"
+        for seal in [baseline, baseline + exposed, writable, writable + exposed, "读取失败或副本不符"] {
+            let line = "SpinLab｜封存副本 \(seal)｜整库 未核验。输入未判定为只读，请保留，另验独立备份及库内关系。\n"
+            guard text == line, reply.status == (seal == baseline ? 0 : 1) else { continue }
+            return seal == baseline
+                ? "字节一致，副本和上层路径符合本次权限基线。请保留原件，另验独立备份。"
+                : "未通过 · " + seal + "。请保留原件。"
         }
-        return (reply.status == 0 ? "核验通过 · " : "未通过 · ") + text.trimmingCharacters(in: .newlines)
+        return unknown
     }
 }
 
@@ -237,7 +250,8 @@ private struct ArchivePanel: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 Label("封存副本核验", systemImage: "archivebox").font(.headline)
-                Text("仅选静止、已下载的本地目录，避开云目录和活跃库。开始后递归比对内容并检查副本权限，不修改文件。")
+                Text("仅选静止、已下载的本地目录，避开云目录和活跃库。递归比对内容，检查副本和上层路径。")
+                Text("仅查 root 所有权、模式位与当前用户写权限。未全面审计 ACL、已有写入句柄或整库恢复。").font(.callout).foregroundStyle(.secondary)
                 HStack {
                     choose("选择原始目录", $model.source)
                     choose("选择封存副本", $model.archive)

@@ -45,6 +45,16 @@ import SwiftUI
     await model.refresh(home: home.path)
     expect(model.rules.isEmpty && model.issue != nil, "无效规则不能保留过期状态")
     expect(ArchiveCheck.run(source, source).contains("未核验"), "拒绝相同目录")
+    let ok = "SpinLab｜封存副本 字节一致，符合 root 只读基线｜整库 未核验。输入未判定为只读，请保留，另验独立备份及库内关系。\n"
+    let exposed = ok.replacingOccurrences(of: "基线", with: "基线，上层路径未受保护")
+    func report(_ code: Int32, _ text: String) -> String {
+        ArchiveCheck.summary(.init(status: code, data: Data(text.utf8)))
+    }
+    expect(report(0, ok).contains("符合本次权限基线"), "仅报告本次核验范围")
+    expect(report(1, exposed).contains("上层路径未受保护"), "路径风险独立显示")
+    for result in [report(1, ok), report(0, exposed), report(0, ok + ok), report(0, "SpinLab｜封存副本 ")] {
+        expect(result.hasPrefix("未核验"), "拒绝不完整或与状态矛盾的报告")
+    }
     let equal = ArchiveCheck.run(source, archive)
     expect(equal.hasPrefix("未通过") && equal.contains("字节一致"), "内容相同但未保护不能报通过")
     try Data("changed".utf8).write(to: archive.appendingPathComponent("file"))
