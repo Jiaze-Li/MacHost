@@ -8,7 +8,19 @@ func expect(_ ok: Bool, _ message: String) {
 }
 
 @main enum Tests {
-    static func main() {
+    static func main() async {
+        do {
+            let trace = (0...20).map { t in "\(t):\(16000 - (t / 2) * 100 + (t % 2) * 10)" }
+            expect(try! Command.replay(trace).last == "20 shutdown", "每两秒回升 10 MB 不能掩盖持续净下降")
+        }
+        do {
+            let recovered = ["0:16000","1:16000","2:15100","3:15100","4:17000","5:14999"]
+            expect(try! Command.replay(recovered).last == "5 stop", "恢复到原水位以上后单次下跌不关机")
+        }
+        do {
+            let trace = ["0:22000","1:21000","2:19000","3:16000","4:18000","5:14999"]
+            expect(try! Command.replay(trace).last == "5 stop", "单次部分恢复后仍需新的连续下降证据")
+        }
         for (bytes, expected): (Int64?, Level) in [
             (nil, .unknown), (-1, .unknown), (0, .emergency), (14_999_999_999, .emergency),
             (15_000_000_001, .restricted), (19_999_999_999, .restricted), (20_000_000_001, .normal)
@@ -57,6 +69,12 @@ func expect(_ ok: Bool, _ message: String) {
         func disk(_ stamp: String, locked: Bool = false, service: Host.Reply? = running) -> DiskStatus {
             DiskStatus.evaluate(service: service, stamp: stamp, session: "boot", uptime: 100, locked: locked, now: now)
         }
+        let newer = "95 normal 80000000000 live hold boot newer-reason 85000000000 80000000000 10 0 2"
+        let upgraded = disk(newer)
+        expect(upgraded.verified && upgraded.detail.contains("原因未知") && upgraded.free == 80000000000,
+               "升级时只要原因是新版文案，仍能核实动作和容量")
+        expect(!disk(newer.replacingOccurrences(of: "85000000000", with: "40000000000")).verified,
+               "未知文案不能绕过资源一致性校验")
         let good = "95 normal 80000000000 live allow boot"
         let enabled = disk(good)
         precondition(enabled.verified && !enabled.caution && enabled.free == 80000000000)
@@ -70,6 +88,171 @@ func expect(_ ok: Bool, _ message: String) {
         }
         let hold = disk("97 restricted 19000000000 live hold boot")
         precondition(hold.verified && hold.caution)
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let file = dir.appendingPathComponent("heartbeat")
+            let tick = Int(ProcessInfo.processInfo.systemUptime)
+            try! "\(tick) normal 80000000000 live allow boot".write(to: file, atomically: true, encoding: .utf8)
+            var feed = DiskStatus.updates(file: file, session: "boot", service: { running }).makeAsyncIterator()
+            let first = await feed.next()
+            expect(first?.free == 80000000000, "打开概览立即读取心跳")
+            try! "\(tick) restricted 19000000000 live hold boot".write(to: file, atomically: true, encoding: .utf8)
+            let changed = Date()
+            let next = await feed.next()
+            print("心跳替换至概览更新", Date().timeIntervalSince(changed), "秒")
+            expect(next?.free == 19000000000 && next?.caution == true, "心跳原子替换后无需手动刷新")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let control = Control(directory: dir, session: "boot")
+            var guardian = Guardian(control: control) { false }
+            guardian.accept(Reading(seconds: 99, container: 85000000000, data: 80000000000,
+                                    objects: 10, swap: 0, pressure: 2))
+            let status = disk(try! String(contentsOf: control.heartbeat, encoding: .utf8))
+            expect(status.verified && status.detail.contains("内存压力") && !control.ready(at: 100),
+                   "剩余空间充足时，暂停原因应显示内存压力并禁止派发")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let archive = MinuteHistory(directory: dir)
+            let start = Date(timeIntervalSince1970: 1800000000)
+            let sample = Reading(seconds: 42, container: 85000000000, data: 80000000000,
+                                 objects: 10, swap: 0, pressure: 1)
+            for offset in [0, 5, 60, 86340] {
+                try! archive.append(sample, at: start.addingTimeInterval(Double(offset)))
+            }
+            let points = SpacePoint.sample(history: archive, legacy: "", now: start.addingTimeInterval(86400))
+            expect(points.map(\.gb) == [85,85,85] && points.map(\.segment) == [0,0,1],
+                   "每分钟只保存一次 APFS 容量，跨睡眠保留断点")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let control = Control(directory: dir, session: "boot")
+            var guardian = Guardian(control: control) { false }
+            guardian.accept(Reading(seconds: 10, container: 85000000000, data: 80000000000,
+                                    objects: 10, swap: 0, pressure: 1))
+            let history = MinuteHistory(directory: dir)
+            for _ in 0..<50 where history.recent(at: Date()).isEmpty {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            expect(history.recent(at: Date()).last?.bytes == 85000000000, "无需查看器也能记录历史")
+            let blocked = dir.appendingPathComponent("minutes")
+            try! FileManager.default.removeItem(at: blocked)
+            try! FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+            var restarted = Guardian(control: control) { false }
+            let action = restarted.accept(Reading(seconds: 20, container: 19000000000, data: 21000000000,
+                                                  objects: 10, swap: 0, pressure: 1))
+            expect(action == .hold && !control.ready(at: 20), "历史不可写时仍暂停派发")
+        }
+        do {
+            let start = Date(timeIntervalSince1970: 1800000000)
+            let high = MinuteHistory.Point(date: start, bytes: 51000000000)
+            let low = MinuteHistory.Point(date: start.addingTimeInterval(1800), bytes: 29000000000)
+            let alerts = SpaceAlerts.due([high, low], at: low.date, sent: [:])
+            expect(alerts == [.drop, .low], "半小时骤降超过 20 GB 且低于 30 GB 触发两项提醒")
+            expect(SpaceAlerts.due([high, low], at: low.date, sent: [.drop: start.addingTimeInterval(30),
+                   .low: start]).isEmpty, "重启后仍按上次成功提醒时间去重")
+            expect(SpaceAlerts.due([high, low], at: low.date.addingTimeInterval(3600), sent: [:]).isEmpty,
+                   "过期样本不能触发新提醒")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            do {
+                try AlertAgent(directory: dir).check(history: MinuteHistory(directory: dir))
+                expect(false, "用户会话看不到 Guardian 历史时不能静默成功")
+            } catch AlertAgent.Failure.unavailable {} catch { expect(false, "应报告数据源不可用") }
+            let noon = ISO8601DateFormatter().date(from: "2026-12-30T12:00:00+08:00")!
+            let joint = [MinuteHistory.Point(date: noon.addingTimeInterval(-1200), bytes: 65000000000),
+                         MinuteHistory.Point(date: noon, bytes: 21000000000)]
+            let jointDir = dir.appendingPathComponent("joint")
+            var attempted = [String]()
+            do {
+                try AlertAgent(directory: jointDir).run(points: joint, now: noon, notify: { message in
+                    attempted.append(message)
+                    return attempted.count != 1
+                }, diagnose: {})
+                expect(false, "单项通知失败需报告")
+            } catch AlertAgent.Failure.delivery {} catch { expect(false, "应报告通知失败") }
+            expect(attempted.count == 2, "首项失败不能阻塞其他通知")
+            try! AlertAgent(directory: jointDir).run(points: [], now: noon.addingTimeInterval(60),
+                notify: { attempted.append($0); return true }, diagnose: {})
+            expect(attempted.count == 3 && attempted.last == attempted.first, "重启后仅重试失败项")
+            let night = ISO8601DateFormatter().date(from: "2026-12-30T22:30:00+08:00")!
+            let morning = night.addingTimeInterval(30600)
+            let points = [MinuteHistory.Point(date: night.addingTimeInterval(-1200), bytes: 65000000000),
+                          MinuteHistory.Point(date: night, bytes: 41000000000)]
+            var notices = [String]()
+            var scans = 0
+            func run(_ at: Date, success: Bool) throws {
+                try AlertAgent(directory: dir).run(points: points, now: at, notify: { message in
+                    notices.append(message)
+                    return success
+                }, diagnose: { scans += 1 })
+            }
+            try! run(night, success: true)
+            expect(notices.isEmpty && scans == 1, "夜间只诊断，通知延至早晨")
+            do { try run(morning, success: false); expect(false, "通知失败应报告") } catch {}
+            try! run(morning.addingTimeInterval(60), success: true)
+            try! run(morning.addingTimeInterval(120), success: true)
+            expect(notices.count == 2 && notices.last!.contains("骤降") && scans == 1,
+                   "退出后重试失败的通知，成功后不重复")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let archive = MinuteHistory(directory: dir)
+            let start = Date(timeIntervalSince1970: 1800000000)
+            let sample = Reading(seconds: 42, container: 85000000000, data: 80000000000,
+                                 objects: 10, swap: 0, pressure: 1)
+            for i in 0..<1440 { try! archive.append(sample, at: start.addingTimeInterval(Double(i * 60))) }
+            let end = start.addingTimeInterval(86340)
+            let points = SpacePoint.sample(history: archive, legacy: "", now: end)
+            expect(points.count == 1440 && points.first?.id == start && points.last?.id == end,
+                   "近 24 小时曲线覆盖 1440 个分钟点")
+            let old = stride(from: 0, to: 1440, by: 30).map { points[$0] }
+            let day = archive.recent(at: end)
+            expect(!SpaceComparison(legacy: old, minutes: [], now: end).complete &&
+                   !SpaceComparison(legacy: old, minutes: Array(day.dropFirst()), now: end).complete &&
+                   SpaceComparison(legacy: old, minutes: day, now: end).complete,
+                   "没有新记录或缺分钟时不得把新旧对照判为完整")
+            let drift = old.map { SpacePoint(id: $0.id, gb: 5, segment: 0) }
+            expect(!SpaceComparison(legacy: drift, minutes: day, now: end).complete,
+                   "覆盖完整但每个配对值都偏离时不能通过")
+            expect(Host.diskHistory(history: archive, now: end).contains("Guardian") &&
+                   Host.diskHistory(history: archive, now: end.addingTimeInterval(300)).contains("过期"),
+                   "历史状态与曲线使用同一来源并标明断采")
+        }
+        do {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let control = Control(directory: dir, session: "boot")
+            var guardian = Guardian(control: control) { false }
+            guardian.accept(Reading(seconds: 99, container: 85000000000, data: 80000000000,
+                                    objects: 10, swap: 0, pressure: 1))
+            let stamp = try! String(contentsOf: control.heartbeat, encoding: .utf8)
+            let status = disk(stamp)
+            expect(status.reading?.container == 85000000000 && status.free == 80000000000 &&
+                   control.ready(at: 100), "概览同时保留 APFS 与保护判定容量")
+            expect(!disk(stamp + " invalid").verified && !disk(stamp.replacingOccurrences(
+                of: "85000000000", with: "40000000000")).verified, "拒绝损坏或矛盾的扩展心跳")
+            guardian.accept(Reading(seconds: 100, container: 85000000000, data: 80000000000,
+                                    objects: 10, swap: nil, pressure: 1))
+            let missing = disk(try! String(contentsOf: control.heartbeat, encoding: .utf8))
+            expect(!missing.verified && missing.detail.contains("不完整") && control.mustStop(at: 100),
+                   "资源缺测时解释停止原因，不误报正常")
+        }
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy-MM-dd HH:mm:ss"

@@ -13,6 +13,113 @@ func expect(_ ok: Bool, _ message: String) {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         do {
+            let dir = root.appendingPathComponent("last-clue")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let state = Control(directory: dir)
+            var baseline = true
+            var monitor = Guardian(control: state, collectWriter: {
+                defer { baseline = false }
+                return baseline ? "writer=unknown" : "writer=456 born=1 logicalDelta=512"
+            }, requestPowerOff: { fatalError() })
+            monitor.accept(Reading(seconds: 0, container: 29_000_000_000, data: 29_000_000_000,
+                                   objects: 100, swap: 0, pressure: 1))
+            usleep(100_000)
+            monitor.accept(Reading(seconds: 1, container: 29_000_000_000, data: 29_000_000_000,
+                                   objects: 100, swap: 0, pressure: 1))
+            usleep(100_000)
+            monitor.accept(Reading(seconds: 2, container: 31_000_000_000, data: 31_000_000_000,
+                                   objects: 100, swap: 0, pressure: 1))
+            expect(state.history.contains("writer=456 ") && state.history.contains("observation=end"),
+                   "结束时只取已完成的最后线索，不等待下一次调查")
+        }
+        do {
+            let dir = root.appendingPathComponent("stable-recovery")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let state = Control(directory: dir, session: "new")
+            expect(state.incident.persist(session: "old"), "模拟重启后的事故锁")
+            var monitor = Guardian(control: state, requestPowerOff: { fatalError() })
+            monitor.accept(Reading(seconds: 1, container: 80_000_000_000, data: 80_000_000_000,
+                                   objects: 100, swap: 0, pressure: 1))
+            expect(!state.ready(at: 1) && state.history.contains("writer=unsampled"),
+                   "恢复锁继续禁止准入，主机正常时不因旧锁持续扫描进程")
+        }
+        do {
+            let dir = root.appendingPathComponent("short-warning")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let state = Control(directory: dir)
+            var monitor = Guardian(control: state, collectWriter: { "writer=123 born=5 logicalDelta=1048576" },
+                                   requestPowerOff: { fatalError() })
+            for t in 0...20 {
+                monitor.accept(Reading(seconds: t, container: 29_000_000_000, data: 29_000_000_000,
+                                       objects: 100, swap: 0, pressure: 1))
+                usleep(10_000)
+            }
+            let evidence = state.history.split(separator: "\n").filter { $0.contains("writer=123 ") }
+            expect(evidence.count == 1, "短告警也保留首个有效线索，同一状态不逐秒落盘")
+        }
+        do {
+            // A real writer outside Supervisor. Restrict enumeration to this disposable process.
+            let file = root.appendingPathComponent("cat-output")
+            try Data().write(to: file)
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            let input = Pipe()
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: "/bin/cat")
+            child.standardInput = input
+            child.standardOutput = output
+            try child.run()
+            defer { try? input.fileHandleForWriting.close(); child.waitUntilExit() }
+            let pid = child.processIdentifier
+            var activity = Activity()
+            let first = activity.sample { ids in ids[0] = pid; return 1 }
+            expect(first == "writer=unknown", "新出现的外部进程只有基线")
+            try input.fileHandleForWriting.write(contentsOf: Data(repeating: 42, count: 1_048_576))
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            while try output.offset() < 1_048_576 && ProcessInfo.processInfo.systemUptime < deadline { usleep(10000) }
+            try output.synchronize()
+            let clue = activity.sample { ids in ids[0] = pid; return 1 }
+            expect(clue.contains("writer=\(pid) ") && clue.contains("logicalDelta=") && child.isRunning,
+                   "未登记进程可被识别，只有写入线索不能终止它")
+        }
+        do {
+            let dir = root.appendingPathComponent("incident-summary")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let state = Control(directory: dir)
+            var monitor = Guardian(control: state, requestPowerOff: { fatalError() })
+            for (t, mb) in [(0,80000),(5,79000),(10,78000),(15,77900),(20,77900)] {
+                let bytes = Int64(mb) * 1_000_000
+                monitor.accept(Reading(seconds: t, container: bytes, data: bytes, objects: 5, swap: 0, pressure: 1))
+            }
+            expect(state.history.contains("observation=start") &&
+                   state.history.contains("observation=end startTick=10 freeDelta=-100000000"),
+                   "短时高水位调查保留开始和结束读数，净变化从调查起点计算")
+        }
+        do {
+            let probe = WriterProbe { "writer=123 born=1 logicalDelta=5000" }
+            let deadline = ProcessInfo.processInfo.systemUptime + 1
+            while probe.recent() == "writer=unknown" && ProcessInfo.processInfo.systemUptime < deadline {
+                usleep(10_000)
+            }
+            expect(probe.recent().contains("writer=123"), "本轮能读取已完成的线索")
+            probe.endObservation()
+            expect(probe.recent() == "writer=unknown", "下一次异常不采用上轮结果或未完成的采样")
+        }
+        do {
+            let dir = root.appendingPathComponent("rapid")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let state = Control(directory: dir)
+            var monitor = Guardian(control: state, requestPowerOff: { fatalError() })
+            for (i, mb) in [80000, 76000, 76000, 75500, 75000, 75000, 75200].enumerated() {
+                let free = Int64(mb) * 1_000_000
+                let action = monitor.accept(Reading(seconds: 5*i, container: free, data: free,
+                                                    objects: 100, swap: 0, pressure: 1))
+                expect(action == .allow && state.ready(at: 5*i), "高水位调查不停止任务")
+                expect(monitor.nextInterval == (i == 4 ? 1 : 5), "高水位仅连续两个窗口快速消耗才提频，稳定后退出")
+            }
+            expect(state.history.contains("rapid=true") && !state.incident.active, "提前调查进入事件记录，不落事故锁")
+        }
+        do {
             let state = Control(directory: root)
             expect(!state.ready(at: 0), "没有守护服务时禁止新任务")
         }

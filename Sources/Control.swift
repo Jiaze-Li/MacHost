@@ -1,5 +1,39 @@
 import Foundation
 
+enum LimitReason: String {
+    case memory = "内存压力", growth = "交换空间或文件对象增长过快"
+    case space = "磁盘空间限制", none = "正常"
+}
+
+struct Heartbeat {
+    let fields: [Substring]
+    let reason: LimitReason?
+    let reading: Reading?
+
+    init?(_ stamp: String, displayOnly: Bool = false) {
+        let parts = stamp.split(separator: " ")
+        guard parts.count == 6 || parts.count == 12 else { return nil }
+        fields = Array(parts.prefix(6))
+        if parts.count == 6 {
+            reason = nil
+            reading = nil
+            return
+        }
+        // A newer localized reason must not hide an otherwise verifiable action
+        // in the viewer. Admission always requires a known reason.
+        let why = LimitReason(rawValue: String(parts[6]))
+        guard displayOnly || why != nil, let tick = Int(parts[0]),
+              let container = Int64(parts[7]), let data = Int64(parts[8]),
+              let objects = Int64(parts[9]), let swap = Int64(parts[10]), let pressure = Int32(parts[11])
+        else { return nil }
+        let sample = Reading(seconds: tick, container: container, data: data, objects: objects,
+                             swap: swap, pressure: pressure)
+        guard sample.complete, sample.free == Int64(parts[2]) else { return nil }
+        reason = why
+        reading = sample
+    }
+}
+
 struct Control {
     let directory: URL
     let session: String
@@ -13,7 +47,7 @@ struct Control {
 
     private func current(_ second: Int) -> (Action, String)? {
         guard !session.isEmpty, let stamp = try? String(contentsOf: heartbeat, encoding: .utf8) else { return nil }
-        let fields = stamp.split(separator: " ")
+        guard let fields = Heartbeat(stamp)?.fields else { return nil }
         guard fields.count == 6, fields[5] == session, ["live", "recovery"].contains(fields[3]), let last = Int(fields[0]), last >= 0,
               second >= last, second - last <= 15, let action = Action(rawValue: String(fields[4])), fields[3] != "recovery" || action != .allow
         else { return nil }
@@ -39,15 +73,21 @@ struct Control {
 struct Guardian {
     let control: Control
     private var sentinel: Sentinel
-    private let activity = WriterProbe()
+    private let activity: WriterProbe
+    private var recordedWriter = false
+    private let minutes: MinuteWriter
     private var lastEvent = ""
     private var recorded = -1
     private var window: Reading?
     private var bursts = 0
+    private var drops = 0
+    private var observation: Reading?
     private(set) var nextInterval: UInt32 = 5
 
-    init(control: Control, requestPowerOff: @escaping () -> Bool) {
+    init(control: Control, collectWriter: (() -> String)? = nil, requestPowerOff: @escaping () -> Bool) {
         self.control = control
+        activity = collectWriter.map { WriterProbe(collect: $0) } ?? WriterProbe()
+        minutes = MinuteWriter(directory: control.directory)
         let boot = control.session
         let sameBoot = control.incident.belongs(to: boot)
         sentinel = Sentinel(recovering: boot.isEmpty || (control.incident.active && !sameBoot)) { intent in
@@ -61,13 +101,22 @@ struct Guardian {
     }
 
     @discardableResult
-    mutating func receive(_ second: Int, free: Int64?, restriction: Action = .allow, level: String = "simulation") -> Action {
+    mutating func receive(_ second: Int, free: Int64?, restriction: Action = .allow, level: String = "simulation", sample: Reading? = nil) -> Action {
         var action = sentinel.tick(second, free)
         if action == .allow || (action == .hold && restriction == .stop) { action = restriction }
         let published: Action = (free ?? -1) < 0 && action == .hold ? .stop : action
         let mode = sentinel.recovering ? "recovery" : "live"
-        // Each sample publishes admission and stop independently of the persistent incident lock.
-        try? "\(second) \(level) \(free ?? -1) \(mode) \(published.rawValue) \(control.session)".write(to: control.heartbeat, atomically: true, encoding: .utf8)
+        // Publish every sample independently of the persistent incident lock.
+        var stamp = "\(second) \(level) \(free ?? -1) \(mode) \(published.rawValue) \(control.session)"
+        if let sample, sample.complete, !sentinel.recovering,
+           let container = sample.container, let data = sample.data, let objects = sample.objects,
+           let swap = sample.swap, let pressure = sample.pressure {
+            let reason: LimitReason = published == .allow ? .none :
+                (pressure == 4 || (action == .hold && pressure == 2)) ? .memory :
+                action == restriction && bursts > 0 ? .growth : .space
+            stamp += " \(reason.rawValue) \(container) \(data) \(objects) \(swap) \(pressure)"
+        }
+        try? stamp.write(to: control.heartbeat, atomically: true, encoding: .utf8)
         return action
     }
 }
@@ -115,7 +164,7 @@ enum Supervisor {
                 return .uncertain
             }
             if info.si_pid == pid { break }
-            // WNOHANG returns immediately while the leader runs. Poll the live heartbeat every 50 ms.
+            // WNOHANG lets us poll the live heartbeat while the leader runs.
             let unsafe = stop()
             if unsafe || now() >= deadline {
                 interrupted = unsafe ? 75 : 124
@@ -189,26 +238,50 @@ extension Guardian {
                 let swap = Double((sample.swap ?? 0) - (initial.swap ?? 0)) * 60 / seconds
                 let objects = Double((sample.objects ?? 0) - (initial.objects ?? 0)) * 60 / seconds
                 bursts = swap >= 500_000_000 || objects >= 50_000 ? min(2, bursts + 1) : 0
+                let loss = Double((initial.free ?? 0) - free)
+                drops = loss * 60 >= seconds * 1e9 ? min(2, drops + 1) : 0
                 window = sample
             }
         } else {
             window = sample.complete ? sample : nil
             bursts = 0
+            drops = 0
         }
         let restriction: Action = !sample.complete || sample.pressure == 4 || bursts == 2 ? .stop :
             sample.pressure == 2 || bursts == 1 ? .hold : .allow
-        if restriction != .allow { nextInterval = 1 }
+        let rapid = drops == 2 && free > 30_000_000_000
+        if restriction != .allow || rapid { nextInterval = 1 }
         let level = !sample.complete ? "unknown" :
             free <= Level.stop ? "critical" : free <= Level.limit ? "restricted" :
             free <= 30_000_000_000 ? "warning" : "normal"
-        let action = receive(sample.seconds, free: sample.free, restriction: restriction, level: level)
-        let writer = level == "normal" && action == .allow ? "writer=unsampled" : activity.recent()
+        let action = receive(sample.seconds, free: sample.free, restriction: restriction, level: level, sample: sample)
+        minutes.submit(sample)
+        let observing = rapid || level != "normal" || restriction != .allow
+        let phase: String
+        var writer = observing ? activity.recent() : "writer=unsampled"
+        if let start = observation {
+            let delta = start.free.flatMap { old in sample.free.map { String($0 - old) } } ?? "unknown"
+            phase = "observation=\(observing ? "ongoing" : "end") startTick=\(start.seconds) freeDelta=\(delta)"
+            if !observing {
+                writer = activity.endObservation()
+                observation = nil
+                recordedWriter = false
+            }
+        } else if observing {
+            observation = sample
+            phase = "observation=start"
+        } else {
+            phase = "observation=none"
+        }
         let power = sentinel.lastPower.map { $0 ? "accepted" : "rejected" } ?? "none"
         let event = "level=\(level) action=\(action.rawValue) power=\(power)"
-        if event != lastEvent || sample.seconds - recorded >= 60 || action == .shutdown {
+        let key = event + " rapid=\(rapid) observing=\(observing)"
+        let firstWriter = observing && !recordedWriter && writer != "writer=unknown"
+        if firstWriter || key != lastEvent || sample.seconds - recorded >= 60 || action == .shutdown {
             let detail = "free=\(sample.free ?? -1) data=\(sample.data ?? -1) apfs=\(sample.container ?? -1) objects=\(sample.objects ?? -1) swap=\(sample.swap ?? -1) pressure=\(sample.pressure ?? -1)"
-            control.record("tick=\(sample.seconds) \(event) \(detail) \(writer) recovering=\(sentinel.recovering)")
-            lastEvent = event
+            control.record("tick=\(sample.seconds) \(event) \(detail) rapid=\(rapid) \(writer) \(phase) recovering=\(sentinel.recovering)")
+            if firstWriter { recordedWriter = true }
+            lastEvent = key
             recorded = sample.seconds
         }
         return action

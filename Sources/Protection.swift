@@ -3,6 +3,8 @@ enum Action: String { case allow, hold, stop, shutdown }
 struct Protection {
     private var samples: [(time: Int, free: Int64)] = []
 
+    // Three pairs of adjacent readings preserve the trend across alternating rebounds.
+    private var recent: [Int64] = []
     private(set) var locked = false
     private var requested = false
     private var danger: Int?
@@ -12,8 +14,10 @@ struct Protection {
     mutating func observe(_ second: Int, _ free: Int64?) -> Action {
         if requested { return .hold }
         guard second > lastTick else { return .hold }
+        if lastTick >= 0 && second - lastTick > 5 { recent.removeAll() }
         lastTick = second
         guard let free, free >= 0 else {
+            recent.removeAll()
             missed += 1
             if let danger, missed >= 2, second - danger >= 15 {
                 requested = true
@@ -23,6 +27,8 @@ struct Protection {
         }
         missed = 0
         if free > 18_500_000_000 || (danger.map { second - $0 >= 30 } ?? false) { danger = nil }
+        recent.append(free)
+        if recent.count > 6 { recent.removeFirst() }
         if let prior = samples.last, free - prior.free >= 10_000_000 {
             samples.removeAll()
             danger = nil
@@ -31,6 +37,15 @@ struct Protection {
         samples.append((second, free))
         guard free <= Level.limit else { return locked ? .hold : .allow }
         if free <= 18_500_000_000 { locked = true }
+        // Require two distinct rebounds, with both peaks and troughs falling.
+        // A single recovery followed by a cliff still needs fresh confirmation.
+        if recent.count == 6,
+           recent[0] > recent[2], recent[2] > recent[4],
+           recent[1] < recent[2], recent[3] < recent[4],
+           recent[1] - recent[3] >= 5_000_000, recent[3] - free >= 5_000_000 {
+            if free <= 18_500_000_000 { danger = second }
+            if free <= Level.stop { requested = true; return .shutdown }
+        }
         if let middle = samples.dropLast().last(where: { $0.free - free >= 5_000_000 }),
            second - middle.time <= 60,
            let start = samples.last(where: { $0.time < middle.time && $0.free - middle.free >= 5_000_000 }) {

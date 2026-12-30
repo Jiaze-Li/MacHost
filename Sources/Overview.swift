@@ -88,8 +88,8 @@ struct Overview {
         }).joined(separator: "\n")
     }
 
-    static func sample() -> Overview {
-        let host = Host.sample(shared: true)
+    static func sample(resources: Reading? = nil) -> Overview {
+        let host = Host.sample(shared: true, resources: resources)
         var warnings = host.warnings
         let notes: [String: Note]
         do { notes = try Note.load() }

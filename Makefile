@@ -1,6 +1,6 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift
-CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift
+VIEW := Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
 APP := .build/MacHost.app
 BIN := $(APP)/Contents/MacOS/MacHost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -68,3 +68,9 @@ service: .build/guardian build .build/isolation
 pressure-kit:
 	$(MAKE) -B service
 	/bin/sh -n Tests/pressure.sh
+
+# Install only runtime files beside the private policy, outside the source tree.
+.PHONY: install-guard
+install-guard:
+	@test -f "$$HOME/dotfiles/data-guard/paths.json" || { echo "Missing private paths.json" >&2; exit 1; }
+	/usr/bin/install -S -m 755 data-guard/guard.py data-guard/swift-shim "$$HOME/dotfiles/data-guard/"

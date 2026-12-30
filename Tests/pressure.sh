@@ -38,6 +38,14 @@ case "$1" in
     check_job
     "$bin" protection
     "$bin" protection | grep -Eq 'level=restricted .*action=stop .*locked=true'
+    # Same unprivileged account as the alert reader. No sudo or private events.
+    for i in $(seq 1 10); do
+        test -s "$db/minutes" && break
+        sleep 1
+    done
+    test "$(/usr/bin/stat -f '%u:%Lp' "$db/minutes")" = 0:644
+    grep -Eq '^[0-9]+,[0-9]+$' "$db/minutes"
+    echo 'PASS · user can read root-owned APFS minute history'
     echo 'PASS · service stopped admission before pressure'
     # Independent, bounded writer. Stop below 14.7 GB or after at most 3.5 GiB.
     for i in $(seq 1 56); do
