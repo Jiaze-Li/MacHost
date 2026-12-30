@@ -3,7 +3,7 @@ enum Action: String { case allow, hold, stop, shutdown }
 struct Protection {
     private var samples: [(time: Int, free: Int64)] = []
 
-    // Three pairs of adjacent readings preserve the trend across alternating rebounds.
+    // Keep five prior readings. The current free value is always the sixth.
     private var recent: [Int64] = []
     private(set) var locked = false
     private var requested = false
@@ -27,8 +27,10 @@ struct Protection {
         }
         missed = 0
         if free > 18_500_000_000 || (danger.map { second - $0 >= 30 } ?? false) { danger = nil }
-        recent.append(free)
-        if recent.count > 6 { recent.removeFirst() }
+        defer {
+            if recent.count == 5 { recent.removeFirst() }
+            recent.append(free)
+        }
         if let prior = samples.last, free - prior.free >= 10_000_000 {
             samples.removeAll()
             danger = nil
@@ -39,7 +41,7 @@ struct Protection {
         if free <= 18_500_000_000 { locked = true }
         // Require two distinct rebounds, with both peaks and troughs falling.
         // A single recovery followed by a cliff still needs fresh confirmation.
-        if recent.count == 6,
+        if recent.count == 5,
            recent[0] > recent[2], recent[2] > recent[4],
            recent[1] < recent[2], recent[3] < recent[4],
            recent[1] - recent[3] >= 5_000_000, recent[3] - free >= 5_000_000 {

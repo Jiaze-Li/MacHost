@@ -10,6 +10,10 @@ func expect(_ ok: Bool, _ message: String) {
 @main enum Tests {
     static func main() async {
         do {
+            let six = ["0:16000", "1:15400", "2:15500", "3:15200", "4:15300", "5:15000"]
+            expect(try! Command.replay(six).last == "5 shutdown", "三组峰谷的最后一次读数触发判定")
+            expect(try! Command.replay(Array(six.dropFirst())).last == "5 stop", "只有五次读数不触发交替下降判定")
+            expect(try! Command.replay(Array(six.dropLast()) + ["10:15000"]).last == "10 stop", "长间隔使旧读数失效")
             let trace = (0...20).map { t in "\(t):\(16000 - (t / 2) * 100 + (t % 2) * 10)" }
             expect(try! Command.replay(trace).last == "20 shutdown", "每两秒回升 10 MB 不能掩盖持续净下降")
         }
