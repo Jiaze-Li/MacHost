@@ -24,10 +24,33 @@ def exclusive(home, *, wait=False):
         os.close(fd)
 
 
-def submit(home):
+MAX_GUARDIAN = 8_000_000
+
+
+def guest_executable(data):
+    # Only thin little-endian arm64 MH_EXECUTE. The pinned harness verifies the deployment target.
+    return (32 <= len(data) <= MAX_GUARDIAN and data[:8] == bytes.fromhex("cffaedfe0c000001")
+            and data[12:16] == bytes.fromhex("02000000"))
+
+
+def release_id(binary_hash, job_hash):
+    # Same shasum input as Tests/tart.py release().
+    lines = f"{binary_hash}  -\n{job_hash}  -\n"
+    return hashlib.sha256(lines.encode("ascii")).hexdigest()
+
+
+def submit(home, *, guardian=None, expected=None):
     token = uuid.uuid4().hex
     with exclusive(home), tempfile.NamedTemporaryFile(dir=home) as temp:
         temp.write(token.encode("ascii"))
+        if guardian is not None:
+            checksum, data = digest(guardian, MAX_GUARDIAN)
+            if expected is not None and checksum != expected:
+                raise ValueError("Guardian changed during submission")
+            if not guest_executable(data):
+                raise ValueError("expected an arm64 Guardian executable")
+            temp.write(bytes.fromhex(checksum))
+            temp.write(data)
         temp.flush()
         try:
             os.link(temp.name, home / "inbox/request")
@@ -36,7 +59,7 @@ def submit(home):
     return token
 
 
-def claim(home):
+def claim(home, *, rolling=False):
     request = home / "inbox/request"
     try:
         info = request.lstat()
@@ -50,7 +73,13 @@ def claim(home):
         with os.fdopen(fd, "rb") as stream:
             if not os.path.samestat(info, os.fstat(fd)):
                 return None
-            payload = stream.read(33)
+            payload = stream.read(MAX_GUARDIAN + 65 if rolling else 33)
+        if rolling:
+            token, checksum, data = payload[:32], payload[32:64], payload[64:]
+            if (re.fullmatch(rb"[a-f0-9]{32}", token) and guest_executable(data)
+                    and hashlib.sha256(data).digest() == checksum):
+                return token.decode("ascii"), data
+            return None
         if re.fullmatch(rb"[a-f0-9]{32}", payload):
             return payload.decode("ascii")
     finally:
@@ -117,8 +146,10 @@ def run_limited(command, log, seconds, *, lease=None):
                 child.wait(timeout=5)
 
 
-def publish(home, token, state, detail=""):
+def publish(home, token, state, detail="", *, release=None):
     result = dict(request=token, state=state, detail=detail, updated=int(time.time()))
+    if release:
+        result["release"] = release
     with tempfile.NamedTemporaryFile(dir=home, delete=False, mode="w") as f:
         json.dump(result, f)
     os.replace(f.name, home / "status.json")
@@ -150,10 +181,15 @@ def work(home, profile):
         with tempfile.NamedTemporaryFile(dir=home, delete=False) as marker:
             marker.write(b"ready")
         os.replace(marker.name, home / "ready")
-        token = claim(home)
-        if token is None:
+        rolling = profile.get("rolling", False)
+        request = claim(home, rolling=rolling)
+        if request is None:
             return
-        publish(home, token, "running")
+        token, candidate = request if rolling else (request, None)
+        if rolling:
+            job = profile["files"]["Service/local.machost.guardian.plist"]
+            profile = dict(profile, release=release_id(hashlib.sha256(candidate).hexdigest(), job))
+        publish(home, token, "running", release=profile.get("release"))
         try:
             recent = total = 0
             for log in home.iterdir():
@@ -164,12 +200,17 @@ def work(home, profile):
                         raise ValueError("copy budget reached (2/hour, 32 retained logs)")
             with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="machost-stage-") as tmp:
                 stage(home / "kit", Path(tmp), profile["files"])
+                if rolling:
+                    binary = Path(tmp) / ".build/guardian"
+                    with binary.open("xb") as stream:
+                        stream.write(candidate)
+                    binary.chmod(0o700)
                 execute(home, token, profile, Path(tmp), lease)
         except (SystemExit, KeyboardInterrupt) as error:
-            publish(home, token, "failed", f"worker interrupted: {error}")
+            publish(home, token, "failed", f"worker interrupted: {error}", release=profile.get("release"))
             raise
         except Exception as error:
-            publish(home, token, "failed", str(error)[:400])
+            publish(home, token, "failed", str(error)[:400], release=profile.get("release"))
 
 
 def accepted(code, text, release):
@@ -197,6 +238,6 @@ def execute(home, token, profile, kit, lease):
     code = run_limited(args, log, 1800, lease=lease)
     text = log.read_bytes().decode("utf-8", "replace")
     if accepted(code, text, profile["release"]):
-        publish(home, token, "passed", profile["release"])
+        publish(home, token, "passed", profile["release"], release=profile["release"])
     else:
-        publish(home, token, "failed", f"exit={code}, inspect {log.name}")
+        publish(home, token, "failed", f"exit={code}, inspect {log.name}", release=profile["release"])
