@@ -105,3 +105,26 @@ GUARD="$HOME/dotfiles/data-guard/guard.py"
 - 关注列表仅保存在本机，关注不启用保护。页面不修改规则、权限或目标内容，不提权，不保证触发 Touch ID。进入时仅读取静态路径清单，不加载动态 removeSettings。点「刷新并检查写权限」或按 ⌘R 才会用 stat 和 access 检查列出的目标，不遍历子目录。
 - 用户明确选择两份静止的本地目录并主动发起后，复用编译进应用的 spinlab.py --batch（120 秒超时） 只读核验，分别显示结果和限制。清单与权限均不能证明已封存。
 - 用 make test 验收合成样本与离屏页面，截图位于 .build/file-protection.png。验收不涉及真实科研数据、系统授权或前台交互。
+
+## 资源归属检查
+
+在本机用私有 JSON 指定检查范围。按需运行，不启动服务，不执行技能，不删除文件。输出包含本机路径，保留在本机。使用新的输出文件，避免覆盖上次成功结果。
+
+```sh
+python3 -I -B Sources/resources.py policy.json > first.json
+python3 -I -B Sources/resources.py policy.json first.json > second.json
+```
+
+```json
+{
+  "roots": {"shared": "~/example/skills"},
+  "sources": {"personal": "~/example/source"},
+  "retired": ["former"],
+  "tools": {"former": {"source": "~/example/source", "runtime": "~/example/bin/former"}}
+}
+```
+
+- 只使用可信的本地策略和目录。路径为绝对路径或以 ~ 开头。roots 检查一级非隐藏目录和链接中的 SKILL.md，隐藏的系统目录要单列。containers 指定另查的容器（如 shared/synced），synced 扫描容器下各账户。plugins 扫描 市场/包/版本/skills，packages 扫描 包/skills，跳过包层链接和隐藏项。缓存只记录文件，不证明已启用。未检查项目内技能、市场目录、客户端实际加载顺序和运行中的旧会话。
+- records 给出入口与最终路径。sources 按路径归类，未知保留 unknown。可选 lock 读取 skills 下各名称的 source 作为线索。名称取简单的前置 name 字段或目录名。conflict 表示同名正文哈希不同，可能来自内置版本差异。只比较 SKILL.md，不证明辅助脚本一致。alerts 标出断链、退役入口、疑似引用和遗留组件。mentions 保留正文中的其他同词命中，均需结合行号判断。只搜现役入口正文，不分析间接调用。
+- tools 按名称列出角色和路径。目录只查存在性，文件比较 SHA-256。退役工具保留 source 和 archive，其他仍存在的角色提示复核。核对独有修改与恢复路径后再另行决定如何处置。
+- 每次最多枚举 4096 项，单文件 1 MiB，资源内容合计 32 MiB。退出 0 表示完成指定检查，仍须看 alerts。退出 2 表示检查不完整，查看 errors。仅用同一策略下完整的上次输出比较 added、changed 和 removed。中断后丢弃未完成的输出，沿用上次成功记录重跑。扫描期间文件也可能变化，结果只代表本次观察。
