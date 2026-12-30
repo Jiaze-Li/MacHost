@@ -1,0 +1,11 @@
+#!/bin/bash
+# SwiftPM starts its own sandbox, which macOS refuses inside another one.
+# Only when an outer sandbox is really active, pass --disable-sandbox; otherwise run swift unchanged.
+case "${1:-}" in
+  build|test|run|package)
+    if ! /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>/dev/null; then
+      sub=$1; shift
+      exec /usr/bin/swift "$sub" --disable-sandbox "$@"
+    fi ;;
+esac
+exec /usr/bin/swift "$@"

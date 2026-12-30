@@ -1,0 +1,32 @@
+name: Mac
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test file protection
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund @openai/codex@0.180.0
+          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          codex --version
+          python3 -B data-guard/test_guard.py
+      - name: Test MacHost
+        if: success() || failure()
+        run: |
+          if [[ ! -x /usr/bin/timeout && ! -x /opt/homebrew/bin/gtimeout ]]; then
+            brew install coreutils
+          fi
+          make test

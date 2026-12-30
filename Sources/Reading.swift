@@ -1,0 +1,222 @@
+import Foundation
+
+struct Reading {
+    let seconds: Int
+    let container: Int64?
+    let data: Int64?
+    let objects: Int64?
+    let swap: Int64?
+    let pressure: Int32?
+
+    var complete: Bool {
+        free != nil && (objects ?? -1) >= 0 && (swap ?? -1) >= 0 && [1, 2, 4].contains(pressure ?? 0)
+    }
+
+    var free: Int64? {
+        guard let container, let data, min(container, data) >= 0 else { return nil }
+        return min(container, data)
+    }
+}
+
+extension Reading {
+    static func apfsFree(_ plist: [String: Any], device: String) -> Int64? {
+        guard let containers = plist["Containers"] as? [[String: Any]] else { return nil }
+        let matched = containers.filter { container in
+            let volumes = container["Volumes"] as? [[String: Any]]
+            return volumes?.contains { $0["DeviceIdentifier"] as? String == device } == true
+        }
+        guard matched.count == 1, let row = matched.first,
+              let capacity = (row["CapacityCeiling"] as? NSNumber)?.int64Value, capacity > 0 else { return nil }
+        if let raw = row["CapacityFree"] {
+            guard let free = (raw as? NSNumber)?.int64Value, (0...capacity).contains(free) else { return nil }
+            if let used = row["CapacityInUse"] {
+                guard (used as? NSNumber)?.int64Value == capacity - free else { return nil }
+            }
+            return free
+        }
+        guard let used = (row["CapacityInUse"] as? NSNumber)?.int64Value,
+              (0...capacity).contains(used) else { return nil }
+        return capacity - used
+    }
+}
+
+extension Reading {
+    private static func containerFree(_ device: String) -> Int64? {
+        guard let result = SystemTool.run(["/usr/sbin/diskutil", "apfs", "list", "-plist"], timeout: 6),
+              result.status == 0,
+              let root = try? PropertyListSerialization.propertyList(from: result.data, format: nil) as? [String: Any]
+        else { return nil }
+        return apfsFree(root, device: device)
+    }
+
+    static func sample() -> Reading {
+        var fs = statfs()
+        var container: Int64?, data: Int64?, objects: Int64?
+        if statfs("/System/Volumes/Data", &fs) == 0 {
+            let device = withUnsafeBytes(of: fs.f_mntfromname) {
+                String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
+            }
+            if device.hasPrefix("/dev/disk") {
+                container = containerFree(String(device.dropFirst(5)))
+            }
+            data = Int64(exactly: fs.f_bavail * UInt64(fs.f_bsize))
+            if fs.f_files >= fs.f_ffree { objects = Int64(exactly: fs.f_files - fs.f_ffree) }
+        }
+
+        var swap = xsw_usage()
+        var size = MemoryLayout.size(ofValue: swap)
+        let swapOK = sysctlbyname("vm.swapusage", &swap, &size, nil, 0) == 0
+        var pressure: Int32 = 0
+        size = MemoryLayout.size(ofValue: pressure)
+        let pressureOK = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0) == 0
+        return Reading(seconds: Int(ProcessInfo.processInfo.systemUptime), container: container,
+                       data: data, objects: objects, swap: swapOK ? Int64(exactly: swap.xsu_used) : nil,
+                       pressure: pressureOK ? pressure : nil)
+    }
+
+    var description: String {
+        func gb(_ n: Int64?) -> String { n.map { String(format: "%.2f GB", Double($0)/1e9) } ?? "未知" }
+        let state = pressure.flatMap { [1: "正常", 2: "警告", 4: "严重"][Int($0)] } ?? "未知"
+        return "APFS 容器 \(gb(container)) · Data \(gb(data)) · 对象 \(objects.map(String.init) ?? "未知") · swap \(gb(swap)) · 内存压力 \(state)"
+    }
+}
+
+// One ledger per scheduling service. A standalone check never promises a reservation.
+final class Admission: @unchecked Sendable {
+    private let mutex = NSLock()
+    private var reservations = [String: Int64]()
+
+    private var paused = false
+
+    func finish(_ id: String, exitConfirmed: Bool) {
+        mutex.withLock {
+            if !exitConfirmed { paused = true }
+            else { reservations.removeValue(forKey: id) }
+        }
+    }
+
+    var reservationCount: Int { mutex.withLock { reservations.count } }
+
+    func reserve(_ id: String, _ before: Reading, _ now: Reading, bytes: Int64) -> Result {
+        mutex.withLock {
+            guard !id.isEmpty, reservations[id] == nil, bytes > 0 else { return .denied }
+            let (total, overflow) = reservations.values.reduce(0, +).addingReportingOverflow(bytes)
+            guard !overflow else { return .capacity }
+            let result = evaluate(before, now, bytes: total, heavy: false)
+            if result == .allow { reservations[id] = bytes }
+            return result
+        }
+    }
+    enum Result: String { case allow, isolationRequired, unknown, denied, locked, capacity, pressure, growth }
+
+    func check(_ before: Reading, _ now: Reading, bytes: Int64, heavy: Bool) -> Result {
+        mutex.withLock { evaluate(before, now, bytes: bytes, heavy: heavy) }
+    }
+
+    private func evaluate(_ before: Reading, _ now: Reading, bytes: Int64, heavy: Bool) -> Result {
+        if paused { return .locked }
+        if heavy { return .isolationRequired }
+        guard let free = now.free, before.free != nil, bytes > 0,
+              before.seconds >= 0, now.seconds > before.seconds, now.seconds - before.seconds <= 60
+        else { return .unknown }
+        for sample in [before, now] {
+            guard let p = sample.pressure, [1, 2, 4].contains(p),
+                  let swap = sample.swap, swap >= 0, let count = sample.objects, count >= 0 else { return .unknown }
+            if p != 1 { return .pressure }
+        }
+        let elapsed = Double(now.seconds - before.seconds)
+        if let initial = before.free, Double(initial - free) * 60 >= elapsed * 1e9 { return .growth }
+        if let a = before.swap, let b = now.swap, Double(b - a) * 60 >= elapsed * 500_000_000 { return .growth }
+        if let a = before.objects, let b = now.objects, Double(b - a) * 60 >= elapsed * 50_000 { return .growth }
+        return free - bytes > Level.limit ? .allow : .capacity
+    }
+}
+
+struct Activity {
+    struct Counter {
+        let pid: Int32
+        let born: UInt64
+        let bytes: UInt64
+    }
+
+    private var previous: [Int32: Counter] = [:]
+    mutating func update(_ counters: [Counter]) -> Counter? {
+        var latest: [Int32: Counter] = [:]
+        var leader: Counter?
+        for counter in counters {
+            latest[counter.pid] = counter
+            guard let old = previous[counter.pid], old.born == counter.born,
+                  counter.bytes > old.bytes else { continue }
+            let delta = counter.bytes - old.bytes
+            if delta > leader?.bytes ?? 0 {
+                leader = Counter(pid: counter.pid, born: counter.born, bytes: delta)
+            }
+        }
+        previous = latest
+        return leader
+    }
+}
+
+extension Activity {
+    private func readCounter(_ pid: Int32) -> Counter? {
+        var info = rusage_info_v2()
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+            }
+        }
+        guard ok == 0 else { return nil }
+        return Counter(pid: pid, born: info.ri_proc_start_abstime, bytes: info.ri_diskio_byteswritten)
+    }
+
+    mutating func sample() -> String {
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.04
+        var pids = [Int32](repeating: 0, count: 2048)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.stride))
+        var counters: [Counter] = []
+        for pid in pids.prefix(max(0, Int(n))) where pid > 0 {
+            if ProcessInfo.processInfo.systemUptime >= deadline { break }
+            if let counter = readCounter(pid) { counters.append(counter) }
+        }
+        guard let top = update(counters) else { return "writer=unknown" }
+        var label = [CChar](repeating: 0, count: 128)
+        guard proc_name(top.pid, &label, UInt32(label.count)) > 0,
+              readCounter(top.pid)?.born == top.born else { return "writer=unknown" }
+        let safe = label.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }.map {
+            (33...126).contains($0) && $0 != 61 ? $0 : 95
+        }
+        return "writer=\(top.pid) name=\(String(decoding: safe, as: UTF8.self)) writeDelta=\(top.bytes)"
+    }
+}
+
+// One in-flight observation at most. Only a completed, recent result can be logged.
+final class WriterProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = false
+    private var latest: (Double, String)?
+    private let collect: () -> String
+
+    init(collect: @escaping () -> String) { self.collect = collect }
+    convenience init() {
+        var activity = Activity()
+        self.init { activity.sample() }
+    }
+
+    func recent() -> String {
+        let now = ProcessInfo.processInfo.systemUptime
+        return lock.withLock {
+            if !active {
+                active = true
+                DispatchQueue.global(qos: .utility).async { [self] in
+                    let result = collect()
+                    lock.withLock {
+                        latest = (now, result)
+                        active = false
+                    }
+                }
+            }
+            guard let latest, now - latest.0 <= 10 else { return "writer=unknown" }
+            return latest.1
+        }
+    }
+}
