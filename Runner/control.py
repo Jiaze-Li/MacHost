@@ -30,11 +30,13 @@ def recipe(home, profile):
     })
 
 
-def prepare(home, binaries, tool, template, scratch):
+def prepare(home, binaries, tool, template, scratch, *, rolling=False):
     """Build an inactive profile. The installer never follows repository changes."""
     sys.path.insert(0, str(HERE.parent / "Tests"))
     import tart
     inputs = {".build/" + name: binaries / name for name in ("machost", "isolation", "guardian")}
+    if rolling:
+        del inputs[".build/guardian"]
     job = "Service/local.machost.guardian.plist"
     for name in ("Tests/tart.py", "Tests/power.awk", "Tests/pressure.sh", job):
         inputs[name] = HERE.parent / name
@@ -53,13 +55,31 @@ def prepare(home, binaries, tool, template, scratch):
             output.write(data)
         if name.startswith(".build/"):
             target.chmod(0o700)
-    profile["release"] = tart.release(kit / ".build/guardian", kit / job)
+    if rolling:
+        profile["rolling"] = True
+    else:
+        profile["release"] = tart.release(kit / ".build/guardian", kit / job)
     with (home / "profile.json").open("x") as config:
         json.dump(profile, config)
     candidate = home / (LABEL + ".plist")
     with candidate.open("xb") as file:
         file.write(recipe(home, profile))
     return agent.digest(candidate)[0]
+
+
+def submit_build(home, candidate):
+    profile = json.loads(agent.digest(home / "profile.json", 16384)[1])
+    if not profile.get("rolling"):
+        raise ValueError("rolling enrollment required")
+    job = "Service/local.machost.guardian.plist"
+    for name in ("Tests/tart.py", "Tests/power.awk", "Tests/pressure.sh", job):
+        expected = profile["files"][name]
+        if (agent.digest(home / "kit" / name, 8_000_000)[0] != expected or
+                agent.digest(HERE.parent / name, 8_000_000)[0] != expected):
+            raise ValueError(f"review changed harness before enrolling again: {name}")
+    checksum = agent.digest(candidate, agent.MAX_GUARDIAN)[0]
+    token = agent.submit(home, guardian=candidate, expected=checksum)
+    return token, agent.release_id(checksum, profile["files"][job])
 
 
 def session(home, expected, seconds=3600):
@@ -78,9 +98,9 @@ def session(home, expected, seconds=3600):
 
     with agent.exclusive(inbox):
         with agent.exclusive(home):
-            stale = agent.claim(home)
+            stale = agent.claim(home, rolling=profile.get("rolling", False))
             if stale:
-                agent.publish(home, stale, "failed", "request predates session")
+                agent.publish(home, stale[0] if profile.get("rolling") else stale, "failed", "request predates session")
             marker.unlink(missing_ok=True)
             with marker.open("x") as f:
                 f.write("session")
@@ -101,6 +121,7 @@ def session(home, expected, seconds=3600):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument("--rolling", action="store_true", help="enroll the harness once and submit Guardian builds")
     commands = parser.add_subparsers(dest="action", required=True)
     setup = commands.add_parser("prepare", allow_abbrev=False)
     for flag in ("binaries", "tart", "template", "scratch"):
@@ -109,32 +130,40 @@ def main():
     commands.add_parser("submit")
     commands.add_parser("status")
     args = parser.parse_args()
+    home = HOME.with_name("TartBuilds") if args.rolling else HOME
+    other = HOME if args.rolling else HOME.with_name("TartBuilds")
     if os.getuid() == 0:
         sys.exit("Only a regular user can use this tool")
     if args.action == "prepare":
-        print(prepare(HOME, *(path.resolve(strict=True) for path in
-                              (args.binaries, args.tart, args.template, args.scratch))))
+        print(prepare(home, *(path.resolve(strict=True) for path in
+                              (args.binaries, args.tart, args.template, args.scratch)), rolling=args.rolling))
     elif args.action == "session":
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             sys.exit("Run in an interactive terminal")
+        if (other / "ready").exists():
+            sys.exit("Another Tart profile is active")
         if (Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")).exists():
             sys.exit("Already enrolled")
         try:
-            session(HOME, args.fingerprint)
+            session(home, args.fingerprint)
         except KeyboardInterrupt:
             print("Session ended")
     elif args.action == "submit":
-        if not (HOME / "ready").is_file():
+        if not (home / "ready").is_file():
             sys.exit("Not enrolled. No request submitted.")
         try:
-            print(agent.submit(HOME))
+            if args.rolling:
+                token, release = submit_build(home, HERE.parent / ".build/guardian")
+                print(json.dumps(dict(request=token, release=release)))
+            else:
+                print(agent.submit(home))
         except BlockingIOError:
             sys.exit("Busy. No request queued.")
     else:
-        if not (HOME / "ready").is_file():
+        if not (home / "ready").is_file():
             print("No readiness record; last known result follows")
-        print(json.dumps(agent.status(HOME)))
-        if (HOME / "inbox/request").exists():
+        print(json.dumps(agent.status(home)))
+        if (home / "inbox/request").exists():
             print("Request pending; expires after 90 seconds")
 
 

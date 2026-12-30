@@ -17,6 +17,102 @@ class Requests(unittest.TestCase):
         self.home = Path(temp.name)
         (self.home / "inbox").mkdir()
 
+    def test_rolling_snapshot(self):
+        binary = self.home / "guardian"
+        # A thin arm64 Mach-O header only. The real harness still checks all load commands.
+        original = bytes.fromhex("cffaedfe0c0000010000000002000000") + bytes(64)
+        binary.write_bytes(original)
+        token = agent.submit(self.home, guardian=binary)
+        binary.write_bytes(b"later build")
+        self.assertEqual(agent.claim(self.home, rolling=True), (token, original))
+        self.assertIsNone(agent.claim(self.home, rolling=True))
+        binary.write_bytes(original)
+        agent.submit(self.home, guardian=binary)
+        self.assertIsNone(agent.claim(self.home), "fixed enrollment must reject candidate bytes")
+        agent.submit(self.home)
+        self.assertIsNone(agent.claim(self.home, rolling=True), "a missing candidate cannot use an old build")
+
+    def test_rolling_rejects_non_binary_and_changed_payload(self):
+        import hashlib
+        binary = self.home / "guardian"
+        binary.write_bytes(b"#!/bin/sh\nexit 0\n")
+        with self.assertRaises(ValueError):
+            agent.submit(self.home, guardian=binary)
+        pending = self.home / "inbox/request"
+        data = binary.read_bytes()
+        pending.write_bytes(b"a"*32 + hashlib.sha256(data).digest() + data)
+        self.assertIsNone(agent.claim(self.home, rolling=True))
+        binary.write_bytes(bytes.fromhex("cffaedfe0c0000010000000002000000") + bytes(64))
+        agent.submit(self.home, guardian=binary)
+        with pending.open("ab") as out:
+            out.write(b"x")
+        self.assertIsNone(agent.claim(self.home, rolling=True))
+
+    def test_one_enrollment_tracks_two_guardians_but_keeps_harness_pinned(self):
+        import control
+        import plistlib
+        import subprocess
+        root = self.home / "profile"
+        (self.home / "config.json").write_text("{}")
+        for name in ("machost", "isolation"):
+            (self.home / name).write_bytes(b"fixed")
+        control.prepare(root, self.home, Path("/usr/bin/false"), self.home, self.home, rolling=True)
+        import tart
+        argv = plistlib.loads((root / (control.LABEL + ".plist")).read_bytes())["ProgramArguments"]
+        self.assertFalse((root / "kit/.build/guardian").exists())
+        binary = self.home / "guardian"
+        releases = set()
+        for build in (b"A", b"B"):
+            binary.write_bytes(bytes.fromhex("cffaedfe0c0000010000000002000000") + bytes(64) + build)
+            expected = tart.release(binary, root / "kit/Service/local.machost.guardian.plist")
+            token = agent.submit(root, guardian=binary)
+            subprocess.run(argv, timeout=6, check=True)
+            result = agent.status(root)
+            self.assertEqual((result["request"], result["state"]), (token, "failed"))
+            self.assertEqual(result["release"], expected)
+            releases.add(result["release"])
+            self.assertIn("template must be read-only", (root / (token + ".log")).read_text())
+        self.assertEqual(len(releases), 2)
+
+    def test_rolling_submit_requires_matching_host_and_guest_checks(self):
+        import control
+        root = self.home / "profile"
+        (self.home / "config.json").write_text("{}")
+        for name in ("machost", "isolation"):
+            (self.home / name).write_bytes(b"fixed")
+        control.prepare(root, self.home, Path("/usr/bin/false"), self.home, self.home, rolling=True)
+        candidate = self.home / "guardian"
+        candidate.write_bytes(bytes.fromhex("cffaedfe0c0000010000000002000000") + bytes(64))
+        token, release = control.submit_build(root, candidate)
+        self.assertEqual(agent.claim(root, rolling=True), (token, candidate.read_bytes()))
+        import tart
+        self.assertEqual(release, tart.release(candidate, root / "kit/Service/local.machost.guardian.plist"))
+        (root / "kit/Tests/pressure.sh").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            control.submit_build(root, candidate)
+        self.assertFalse((root / "inbox/request").exists())
+
+    def test_rolling_cli_uses_separate_home_and_no_implicit_candidate(self):
+        import subprocess
+        import json
+        env = dict(os.environ, HOME=str(self.home))
+        args = [sys.executable, "-I", "-B", "Runner/control.py", "--rolling"]
+        result = subprocess.run(args + ["status"], env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1]), {"state": "idle"})
+        (self.home / "config.json").write_text("{}")
+        for name in ("machost", "isolation"):
+            (self.home / name).write_bytes(b"fixed")
+        subprocess.run(args + ["prepare", "--binaries", self.home, "--template", self.home,
+                               "--tart", "/usr/bin/false", "--scratch", self.home],
+                       env=env, check=True, timeout=5, capture_output=True)
+        root = self.home / "Library/Application Support/MacHost/TartBuilds"
+        self.assertFalse((root.parent / "Tart").exists())
+        self.assertTrue((root / "profile.json").exists())
+        self.assertFalse((root / "inbox/request").exists())
+        self.assertNotEqual(subprocess.run(args + ["submit"], env=env, timeout=5, capture_output=True).returncode, 0)
+        self.assertFalse((root / "inbox/request").exists())
+
     def test_worker_rejects_root_before_touching_the_inbox(self):
         with patch.object(os, "geteuid", return_value=0), self.assertRaisesRegex(SystemExit, "regular user"):
             agent.work(self.home, {})

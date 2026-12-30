@@ -10,7 +10,33 @@
 - 每次明确提交只尝试一次。并发上限一台，本执行器每小时最多启动两次验收，每份日志上限 128 KiB，保留 32 份后拒绝新任务，需由用户检查归档。上限以本地记录为依据。30 分钟超时后请求退出，再给 15 秒。强制中止、断电或拔盘可能遗留临时副本，先检查，禁止盲目重跑。
 - 启动阶段区分代理无响应、代理已就绪但共享不可读、入口可读。首次等待预算 240 秒，第二次 420 秒，末次探测可另耗约 10 秒。只有完整通过[第二阶段验收](stage2.md)且发布摘要匹配才会记录 passed。代理不响应不等于来宾启动失败。
 
-## 首次登记
+## 只更新 Guardian 的可选模式
+
+默认登记固定所有程序。需要重复验收 Guardian 时，单独使用 `--rolling`。这项授权允许同一用户下的进程把新的 arm64 可执行文件交给一次性来宾并在来宾内以 root 运行。宿主只校验、复制候选，仍然只启动固定的验收程序。摘要绑定本次字节，不能证明候选来源可信。仅在信任本机账户且模板中没有敏感数据时启用。禁止把来宾测试成功当成宿主安装授权。
+
+此模式在 `~/Library/Application Support/MacHost/TartBuilds/` 单独准备，不修改原有 Tart 目录。两个模式使用同一个登录项名称，不能同时启用。已有长期登记时先保持现状，不能直接覆盖。可复用的范围仅为 Guardian 更新。machost 和 isolation 仍使用登记时的独立程序，工作区新测试需单独运行。更换辅助程序、验收脚本、启动配置、Tart 或模板时须重新核对相应登记。
+
+在仓库根目录准备一次，BINARIES 只需要独立签名的 machost 和 isolation。核对输出的登记摘要及固定材料后，用户在普通终端选择下方临时会话或长期登记中的一种。登记不会提交测试。
+
+```sh
+/usr/bin/python3 -I -B Runner/control.py --rolling prepare --binaries "$BINARIES" --tart "$TART_BINARY" --template "$READ_ONLY_VM_DIR" --scratch "$EXTERNAL_MOUNT"
+# 临时会话
+/usr/bin/python3 -I -B -u Runner/control.py --rolling session "$APPROVED_SHA256"
+# 或长期登记
+/bin/sh Runner/enable.sh --rolling "$APPROVED_SHA256"
+```
+
+每次先运行项目测试并构建候选。提交命令只能读取仓库固定位置的 .build/guardian，不接受调用者指定的程序路径。请求为 32 字节编号、32 字节 SHA-256 和最多 8,000,000 字节的候选快照，原子投递。代理先核对格式和摘要，再把快照写入本次私有目录。原有架构、部署目标、只读模板、外盘预算、关机和重启核验继续生效。提交后重新编译不改变本次测试对象。
+
+```sh
+make test
+/usr/bin/python3 -I -B Runner/control.py --rolling submit
+/usr/bin/python3 -I -B Runner/control.py --rolling status
+```
+
+提交回执与最终结果的 request 和 release 必须逐项相等，且状态为 passed。release 绑定 Guardian 和固定启动配置，区别于登记摘要。失败、超时、编号不符、只有预检结果或旧记录都不得用于部署。工作区验收脚本或启动配置与登记不符时，提交命令直接拒绝。
+
+## 固定版本首次登记
 
 在仓库根目录执行。准备命令只创建未启用的本地副本。使用独立且已验证的 arm64 程序目录，含 machost、isolation 和 guardian 三个常规文件。不要把 App 内的可执行文件当作已独立签名的命令行工具。所有路径取自本机，勿提交个人配置。
 

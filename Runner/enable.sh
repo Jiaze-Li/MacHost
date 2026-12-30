@@ -5,10 +5,19 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 unset PERL5LIB PERL5OPT
 test -t 0 && test -t 1 || exit 77
-test "$(id -u)" != 0 && test "$#" = 1 || exit 64
+test "$(id -u)" != 0 || exit 64
+base="$HOME/Library/Application Support/MacHost"
+home="$base/Tart"
+other="$base/TartBuilds"
+if test "${1:-}" = --rolling; then
+    shift
+    home="$base/TartBuilds"
+    other="$base/Tart"
+fi
+test "$#" = 1 || exit 64
+test ! -e "$other/ready" || { echo "Another Tart profile is active"; exit 75; }
 umask 077
 label=local.machost.tart-pressure
-home="$HOME/Library/Application Support/MacHost/Tart"
 agents="$HOME/Library/LaunchAgents"
 job="$agents/$label.plist"
 test -d "$agents" && test ! -L "$agents" || exit 73
