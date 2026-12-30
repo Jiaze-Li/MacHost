@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, "Runner")
 import agent
@@ -15,6 +16,17 @@ class Requests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         (self.home / "inbox").mkdir()
+
+    def test_worker_rejects_root_before_touching_the_inbox(self):
+        with patch.object(os, "geteuid", return_value=0), self.assertRaisesRegex(SystemExit, "regular user"):
+            agent.work(self.home, {})
+        self.assertFalse((self.home / "ready").exists())
+
+    def test_timer_requires_an_executable(self):
+        with patch.object(os, "access", side_effect=[False, True]):
+            self.assertEqual(agent.timer_path(), "/opt/homebrew/bin/gtimeout")
+        with patch.object(os, "access", return_value=False), self.assertRaisesRegex(FileNotFoundError, "coreutils"):
+            agent.timer_path()
 
     def test_fixed_request_is_one_shot_and_cannot_carry_shell_or_paths(self):
         token = agent.submit(self.home)

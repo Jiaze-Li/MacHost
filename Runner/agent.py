@@ -82,11 +82,17 @@ def stage(source, target, approved):
             path.chmod(0o700)
 
 
+def timer_path():
+    for path in ("/usr/bin/timeout", "/opt/homebrew/bin/gtimeout"):
+        if os.access(path, os.X_OK):
+            return path
+    raise FileNotFoundError("No executable timeout. Install Homebrew coreutils.")
+
+
 def run_limited(command, log, seconds, *, lease=None):
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()),
            "LANG": "en_US.UTF-8", "TMPDIR": "/private/tmp"}
-    timer = "/usr/bin/timeout" if Path("/usr/bin/timeout").exists() else "/opt/homebrew/bin/gtimeout"
-    args = [timer, "-k", "15", str(seconds)] + command
+    args = [timer_path(), "-k", "15", str(seconds)] + command
     deadline = time.monotonic() + seconds + 20
     with log.open("xb", buffering=0) as output, selectors.DefaultSelector() as ready:
         child = sp.Popen(args, env=env, cwd="/", stdin=sp.DEVNULL, start_new_session=True,
@@ -137,6 +143,8 @@ def status(home):
 
 
 def work(home, profile):
+    if os.getuid() == 0 or os.geteuid() != os.getuid():
+        raise SystemExit("Run the Tart worker as a regular user")
     os.umask(0o077)
     with exclusive(home, wait=True) as lease:
         with tempfile.NamedTemporaryFile(dir=home, delete=False) as marker:
