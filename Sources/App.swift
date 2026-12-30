@@ -45,6 +45,16 @@ enum Main {
                 if index < 2 { Thread.sleep(forTimeInterval: 15) }
             }
             exit(Command.clearance(samples) ? 0 : 75)
+        case "compare-space" where args.count == 1:
+            let now = Date()
+            let csv = Host.historyTail(bytes: 8192) ?? ""
+            let result = SpaceComparison(legacy: SpacePoint.recent(csv, now: now),
+                                         minutes: MinuteHistory.system.recent(at: now), now: now)
+            print(result.description)
+            if !result.complete { exit(75) }
+        case "space-alerts" where args.count == 1 && getuid() != 0:
+            do { try AlertAgent.check() }
+            catch { NSLog("MacHost: 后台提醒失败 %@", String(describing: error)); exit(75) }
         case "protection" where args.count == 1:
             print(Control.system.summary(at: Int(ProcessInfo.processInfo.systemUptime)))
         case "processes" where args.count == 1:
@@ -55,7 +65,7 @@ enum Main {
             let disk = DiskStatus.sample()
             print("磁盘空间保护 · " + disk.title + " · " + disk.detail)
             fflush(stdout)
-            print(Overview.sample().summary)
+            print(Overview.sample(resources: disk.reading).summary)
         case "--status", "status":
             print(Host.sample().summary)
         case nil:
@@ -94,9 +104,10 @@ enum Page: String, CaseIterable {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        // Publish protection before any user job can delay the inventory.
-        disk = await Task.detached(priority: .utility) { DiskStatus.sample() }.value
-        let result = await Task.detached(priority: .utility) { (Overview.sample(), Processes.sample()) }.value
+        let resources = disk.displayed(at: Date()).reading
+        let result = await Task.detached(priority: .utility) {
+            (Overview.sample(resources: resources), Processes.sample())
+        }.value
         overview = result.0
         processes = result.1
         updated = Date()
@@ -133,7 +144,7 @@ struct Dashboard: View {
                 Spacer()
                 Text(ProcessInfo.processInfo.operatingSystemVersionString)
                 Text("内存 \(ProcessInfo.processInfo.physicalMemory >> 30) GB")
-                Text("更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
+                Text("清单更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
                 Button(model.loading ? "采集中…" : "刷新", systemImage: "arrow.clockwise") {
                     Task { await model.refresh() }
                 }.keyboardShortcut("r").disabled(model.loading)
@@ -159,6 +170,10 @@ struct Dashboard: View {
                 ProgressView("正在读取本机状态").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }.padding(20).task {
+            for await status in DiskStatus.updates() {
+                model.disk = status
+            }
+        }.task {
             await model.refresh()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(10)) } catch { break }
@@ -265,7 +280,7 @@ struct DiskPanel: View {
                         Chart(snapshot.history) { point in
                             LineMark(x: .value("时间", point.id), y: .value("可用", point.gb),
                                      series: .value("连续采样", point.segment))
-                                .foregroundStyle(Color.accentColor).symbol(.circle).symbolSize(9)
+                                .foregroundStyle(Color.accentColor).symbol(.circle).symbolSize(snapshot.history.count > 100 ? 1 : 9)
                         }
                         .chartXScale(domain: snapshot.host.date.addingTimeInterval(-86400)...snapshot.host.date)
                         .chartYScale(domain: .automatic(includesZero: false))
@@ -282,7 +297,7 @@ struct DiskPanel: View {
             }
             Divider()
             Text("≤ 30 GB 预警    ·    ≤ 20 GB 暂停派发    ·    ≤ 15 GB 且持续失控时请求关机").fontWeight(.medium)
-            Text(snapshot.host.resources.description).font(.caption).foregroundStyle(.secondary)
+            Text((status.displayed(at: Date()).reading ?? snapshot.host.resources).description).font(.caption).foregroundStyle(.secondary)
         }.padding(14).background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
     }
 }

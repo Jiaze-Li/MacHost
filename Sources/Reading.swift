@@ -159,20 +159,22 @@ struct Activity {
 
 extension Activity {
     private func readCounter(_ pid: Int32) -> Counter? {
-        var info = rusage_info_v2()
+        var info = rusage_info_v4()
         let ok = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                proc_pid_rusage(pid, RUSAGE_INFO_V2, $0)
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
             }
         }
         guard ok == 0 else { return nil }
-        return Counter(pid: pid, born: info.ri_proc_start_abstime, bytes: info.ri_diskio_byteswritten)
+        return Counter(pid: pid, born: info.ri_proc_start_abstime, bytes: info.ri_logical_writes)
     }
 
-    mutating func sample() -> String {
+    mutating func sample(list: (inout [Int32]) -> Int32 = { ids in
+        proc_listallpids(&ids, Int32(ids.count * MemoryLayout<Int32>.stride))
+    }) -> String {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.04
         var pids = [Int32](repeating: 0, count: 2048)
-        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.stride))
+        let n = list(&pids)
         var counters: [Counter] = []
         for pid in pids.prefix(max(0, Int(n))) where pid > 0 {
             if ProcessInfo.processInfo.systemUptime >= deadline { break }
@@ -185,7 +187,7 @@ extension Activity {
         let safe = label.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }.map {
             (33...126).contains($0) && $0 != 61 ? $0 : 95
         }
-        return "writer=\(top.pid) name=\(String(decoding: safe, as: UTF8.self)) writeDelta=\(top.bytes)"
+        return "writer=\(top.pid) name=\(String(decoding: safe, as: UTF8.self)) born=\(top.born) logicalDelta=\(top.bytes)"
     }
 }
 
@@ -194,12 +196,25 @@ final class WriterProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
     private var latest: (Double, String)?
-    private let collect: () -> String
+    private let collect: (Bool) -> String
+    private var reset = true
 
-    init(collect: @escaping () -> String) { self.collect = collect }
-    convenience init() {
+    init(collect: @escaping () -> String) { self.collect = { _ in collect() } }
+    init() {
         var activity = Activity()
-        self.init { activity.sample() }
+        collect = { fresh in
+            if fresh { activity = Activity() }
+            return activity.sample()
+        }
+    }
+
+    @discardableResult
+    func endObservation() -> String {
+        lock.withLock {
+            defer { latest = nil; reset = true }
+            guard let latest, ProcessInfo.processInfo.systemUptime - latest.0 <= 10 else { return "writer=unknown" }
+            return latest.1
+        }
     }
 
     func recent() -> String {
@@ -207,10 +222,12 @@ final class WriterProbe: @unchecked Sendable {
         return lock.withLock {
             if !active {
                 active = true
+                let fresh = reset || latest.map { now - $0.0 > 10 } ?? true
+                reset = false
                 DispatchQueue.global(qos: .utility).async { [self] in
-                    let result = collect()
+                    let result = collect(fresh)
                     lock.withLock {
-                        latest = (now, result)
+                        if !reset { latest = (now, result) }
                         active = false
                     }
                 }

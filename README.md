@@ -1,38 +1,100 @@
-# MacHost Core
+# MacHost
 
-MacHost monitors macOS resource pressure and reports file protection settings.
-Build on Apple silicon with macOS 26, Xcode command line tools and make.
-Install Homebrew coreutils if the system lacks /usr/bin/timeout.
+用一个本地应用看清 Mac 上的自动化任务、文件归属和资源边界。安全判断由确定性规则完成，无需模型、云服务或联网。
 
-    make test
-    .build/machost status
+**第一阶段原型已在一次性 macOS 虚拟机中通过关机和重启锁演练。构建查看器不自动部署保护服务，没有磁盘硬限额或自动清理。** 窗口保持只读。受控执行器仅管理自己派生的进程组，默认因缺少服务而拒绝运行。独立守护服务见[第二阶段](docs/stage2.md)。请勿据此恢复高风险无人值守任务。
 
-Run the file protection suite with Python 3.11+ and the Codex CLI on PATH.
-It creates temporary settings and exercises real macOS sandbox enforcement.
-Use an ordinary terminal outside an existing sandbox.
+## 第一阶段
 
-    python3 -B data-guard/test_guard.py
+[开发范围、验收记录与隔离演练门槛](docs/stage1.md) · 构建后可运行 `.build/machost replay 0:20000 60:19000 120:18000 180:17000 240:16000 300:15000`，验证每分钟下降 1 GB 到 15 GB 的决策。只输出模拟结果。
 
-## Local policy
+## 为什么要做
 
-No personal policy ships here. Keep data-guard/paths.json private. The
-SpinLab adapter checks its local library settings against the protected
-directories. The data and config arrays identify write-protected paths.
-The remove and removeSettings arrays add deletion checks by path and
-settings key. An optional worktreePrefix enables a narrow exception for
-files below numbered worktrees. Omit it to disable that exception.
+监控资源消耗，及时停止受控工作并保留诊断线索。
 
-With a configured local policy, compare settings without changing them.
+- [需求与安全边界](docs/requirements.md) · 用户需要知道什么、控制什么、哪些事项必须保留给用户
+- [设计与验收路线](docs/design.md) · 观察、执行、隔离、迁移
 
-    ./data-guard/guard.py audit | .build/machost permissions diff
+## 在本机运行
 
-This comparison cannot prove runtime enforcement. Review client launch
-flags and settings before use. The launcher relies on the outer sandbox
-and can disable client prompts. The install and rollback commands modify
-local settings. The removal hook only analyzes a subset of shell commands.
+开发验证环境为 macOS 27.2.1、Apple Silicon、Swift 6.4.4 与 Xcode。构建机需要 /usr/bin/timeout 或 Homebrew coreutils 提供的 gtimeout，快照和虚拟机内演练不依赖该程序。构建产物位于 .build/，不需要管理员权限。
 
-## Safety
+```sh
+make test
+make status
+open .build/MacHost.app
+```
 
-Building and testing do not install the privileged service. The service
-can shut down a machine under pressure. The VM pressure drills are for
-disposable guests only. Do not run them on your workstation.
+单独执行 `make build` 也可以构建。窗口打开后每秒检查一次 Guardian 心跳，发生变化时重新核实服务，最迟约每 5 秒复核一次。清单在前台约每 10 秒更新，也可按 ⌘R 刷新。命令行输出和窗口使用同一份采集及判定代码。输出含本机服务标签，请在分享前脱敏。
+
+| 已实现 | 如何解释 |
+|---|---|
+| Data 卷当前可用字节 | 文件系统读数，十进制 GB。不能代替独立的 APFS 容器或 Finder 读数 |
+| 20 / 15 GB 规则预览 | 20 GB 停发，持续失控到 15 GB 请求关机。按字节比较，含等值。窗口显示单点水位，趋势须用回放 |
+| 用户 LaunchAgent 清单 | 当前用户 LaunchAgents 顶层常规 plist，分列显示启停覆盖、加载状态、最近退出和触发条件 |
+| 可选历史采样 | 优先使用 Guardian 分钟记录，兼容用户目录下的 diskwatch CSV。见[历史与告警验收](docs/space-feed.md) |
+
+未安装历史采样工具也可以使用实时读数。默认设置不等于已启用，未加载不等于脚本从未运行，退出 0 不保证业务成功。三方应用、Shell、Hook、手动命令和只剩启停记录的标签不一定出现在列表中。
+
+只检查最多 128 个目录项、64 份配置，单份上限 256 KiB。跳过符号链接，不执行配置里的程序。按服务查询有超时，查询失败保留未知。应用不上传本机信息，不保存采样快照，不自动安装启动项。
+
+## 本机概览
+
+窗口顶部始终展示磁盘保护状态。仅当系统域服务正在运行、程序路径匹配、同次开机心跳在 15 秒内且采样有效时显示已启用。橙色提示受限或需核实，恢复锁单列。这里显示守护服务对受控任务的要求，不验证所有进程是否已遵守。无法验证时，容量回退显示 Data 卷读数。近 24 小时曲线使用独立历史采样的容器空闲量，最多读取末尾 8 KiB，间隔超过 45 分钟的点不连线。
+
+窗口和 `.build/machost processes` 从可见进程中筛选常见解释器，包括终端及应用发起的进程。对当前用户的解释器尝试从进程参数提取脚本文件名，仅显示文件名，不保存命令行或环境。文件名、进程名和服务标签仍可能敏感。解释器可能空闲，短任务、内嵌脚本、权限受限和不支持的调用形式可能无法识别。进程与任务有重叠，两个数字不能相加。
+
+窗口和 `.build/machost overview` 额外查看 /Library/LaunchAgents 和 /Library/LaunchDaemons，三个目录合计最多 64 项、每个目录最多读取 128 个目录项。原 status 保留用户目录范围。可选本机说明位于 ~/Library/Application Support/MacHost/tasks.json，最大 128 KiB、128 条。键为服务标签，值含 name、purpose，可选 group、pausedBatch（历史批次）、historical（已知历史标签）、manual（手动工具）、script（同名文件用途提示）、scriptOnly（只提供提示）。说明不能启动任务，文件名匹配不能验证身份。示例
+
+```json
+{"org.example.sample":{"name":"示例采样","purpose":"定期记录示例数据","group":"示例","script":"sample.py"}}
+```
+
+## 贡献与隐私
+
+使用虚构标签和合成样本编写测试。不要提交真实机器清单、终端输出、日志、科研数据、用户配置、凭证或个人绝对路径。禁止在工作主机上通过填盘、制造内存压力或失控派生进程测试保护逻辑。
+
+## 按需核对 SpinLab（实验）
+
+在普通账户下对静止的、已完整下载的本地副本运行。两个选项可单用。路径用绝对物理路径，不要指向云目录、活跃库或全盘。脚本读取指定目录全部文件计算摘要，不联网、不调用管理员、不改变权限。
+
+```sh
+/usr/bin/python3 -I -B Sources/spinlab.py --batch "$input" "$archive" --recovery "$snapshot" "$restored"
+```
+
+- 第一条路径是可写输入，第二条是待验封存副本。只报告副本的权限，不把输入判为只读。比对包括隐藏文件、空文件和空目录。副本内部与上层路径分开报告。在个人可写目录下，即使副本本身只读，仍要防止整体被移动。上层目录要求 root 所有且不可写，或带粘滞位并且下一层归 root 所有。副本本身检查 root 所有权、模式位和当前进程写权限，拒绝共享 inode、链接和目录内跨卷。只读基线不证明来源可信、旧句柄已失效、ACL 安全或其它客户端都受限。必须用独立新副本，保留原始输入。
+- 先用 SpinLab 对已完成的 V2 快照执行原生恢复，目标为新空位置。在首次打开恢复库前比对清单、恢复标记、数据库和文件字节。之后仍需在 SpinLab 验证样品、记录和依赖。不同卷可能同盘，外部规则等不随库恢复。工具不判断是否最新或是否异机留存，不认证清单。
+- 返回 0 仅代表所选核对项匹配。缺项标未核验。失败、额外文件、旧恢复标记冲突或无法读取时保留输入并复查。结果不能授权清理、切库或撤销旧保护。没有常驻程序、第二份资产索引或定时扫描。
+
+## 权限对账（只读）
+
+`permissions status` 从标准输入读取本机策略工具 `guard.py audit` 的 JSON 输出。用 `permissions diff` 只列不一致的配置和仅被删除命令规则覆盖的范围。示例中的 GUARD 指向本机可信的 data-guard/guard.py，旧版没有 audit 时不要使用旧报告代替。
+
+```sh
+/usr/bin/python3 -IB "$GUARD" audit | .build/machost permissions status
+/usr/bin/python3 -IB "$GUARD" audit | .build/machost permissions diff
+```
+
+策略和项目目录仅由本机工具维护，MacHost 不加载外部代码，不调用安装、回滚或客户端。报告含 data 和 config 的位置数、deletionOnly 标签数组和 clients 对象。shell、codex、codex-api、claude、swift 各项为 match（与生成配置相同）、missing（未找到）或 drift（配置不同）。仅以本机正式安装位置生成的报告判断配置，开发工作树的路径会不同。
+
+返回 0 表示成功显示，缺项、无效输入或超过 256 KiB 返回 64。计数是配置项，不代表已加载、全机唯一或完成运行时验收。未登记的插件、桌面和其他客户入口不在覆盖声明内。报告可能包含本机路径，只在本机查看。
+
+## 文件保护测试与部署
+
+使用 Python 3.11 以上版本，在 PATH 中提供 Codex CLI。从没有嵌套沙箱的普通终端运行以下测试。测试使用临时配置和真实 macOS 沙箱。
+
+```sh
+python3 -B data-guard/test_guard.py
+```
+
+把个人清单保存在私有的 `~/dotfiles/data-guard/paths.json`，该目录和运行文件都应受写保护。不要将清单放进项目。data 和 config 指定只读数据和配置，remove 和 removeSettings 指定额外禁止删除的路径与设置键。可选的 worktreePrefix 只用于允许删除编号工作树中的临时文件。SpinLab 适配器会检查实际资料库是否在保护范围内。
+
+在已审查的版本上执行以下命令。部署只更新两个运行文件，保留清单、客户端设置和现有入口。首次安装客户端或修改其设置是单独的操作。
+
+```sh
+make install-guard
+GUARD="$HOME/dotfiles/data-guard/guard.py"
+"$GUARD" audit | .build/machost permissions diff
+```
+
+启动器依赖外层沙箱，可能关闭客户端自身的权限提示。`guard.py install` 和 `rollback` 会改动用户配置。删除命令检查只覆盖部分 shell 语法，不能取代沙箱。构建和测试不会安装特权服务。服务能够关机，压力测试仅限一次性来宾。

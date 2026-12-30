@@ -35,3 +35,26 @@ done
 all=$(printf '%s' "$report" | "$bin" permissions status)
 echo "$all" | grep -F 'claude: match' >/dev/null
 echo "$all" | grep -F '配置匹配 3/5' >/dev/null
+# Generate without loading the job or sending a real notification.
+job=$(mktemp)
+trap 'rm "$job"' EXIT
+/bin/sh Service/alerts.sh print > "$job"
+plutil -lint "$job"
+test "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$job")" = "$HOME/Applications/MacHost.app/Contents/MacOS/MacHost"
+test "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$job")" = space-alerts
+test "$(/usr/libexec/PlistBuddy -c 'Print :StartInterval' "$job")" = 60
+
+# Deployment uses a private policy and never modifies client settings.
+fixture=$(mktemp -d)
+trap 'rm -f "$job"; rm -rf "$fixture"' EXIT
+if HOME="$fixture" make install-guard >/dev/null 2>&1; then exit 1; fi
+guard="$fixture/dotfiles/data-guard"
+mkdir -p "$guard"
+printf '{}\n' > "$guard/paths.json"
+HOME="$fixture" make install-guard
+for name in guard.py swift-shim; do
+    test -x "$guard/$name"
+    cmp "data-guard/$name" "$guard/$name"
+done
+test "$(cat "$guard/paths.json")" = '{}'
+test ! -e "$fixture/.zshrc"

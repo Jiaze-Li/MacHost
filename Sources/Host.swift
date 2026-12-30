@@ -119,7 +119,7 @@ enum Host {
         return items.isEmpty ? "其他 / 未知" : items.joined(separator: "、")
     }
 
-    static func sample(shared: Bool = false) -> Snapshot {
+    static func sample(shared: Bool = false, resources: Reading? = nil) -> Snapshot {
         let fm = FileManager.default
         let folder = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
         let domain = "gui/\(getuid())"
@@ -159,16 +159,20 @@ enum Host {
             collect(URL(fileURLWithPath: "/Library/LaunchAgents"), domain, "共享启动项")
             collect(URL(fileURLWithPath: "/Library/LaunchDaemons"), "system", "系统守护")
         }
-        let reading = Reading.sample()
+        let reading = resources ?? Reading.sample()
         return Snapshot(date: Date(), resources: reading,
                         agents: agents.sorted { $0.label < $1.label }, warnings: warnings, heartbeat: diskHistory())
     }
 }
 
 extension Host {
-    static func diskHistory() -> String {
+    static func diskHistory(history: MinuteHistory = .system, now: Date = Date()) -> String {
+        if let point = history.recent(at: now).last {
+            let status = now.timeIntervalSince(point.date) < 180 ? "每分钟记录" : "记录已过期"
+            return "Guardian · " + point.date.formatted(date: .omitted, time: .standard) + " · " + status
+        }
         guard let csv = historyTail(bytes: 1024) else { return "历史采样 · 未接入或不可读" }
-        return historyText(csv, now: Date())
+        return "diskwatch · " + historyText(csv, now: now)
     }
 
     static func historyTail(bytes: UInt64) -> String? {
