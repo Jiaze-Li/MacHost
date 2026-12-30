@@ -109,7 +109,7 @@ enum ArchiveCheck {
 }
 
 @MainActor final class FileProtectionModel: ObservableObject {
-    @Published var showingFiles = false
+    @Published var showingFiles = true
     @Published var query = ""
     @Published var filter: FileSource?
     let batch = ArchiveModel()
@@ -156,6 +156,18 @@ enum ArchiveCheck {
         watched = result.1
         checkedAt = inspect ? Date() : nil
         checking = false
+    }
+}
+
+struct DashboardPicker: View {
+    @ObservedObject var model: FileProtectionModel
+
+    var body: some View {
+        Picker("主窗口页面", selection: $model.showingFiles) {
+            Text("文件保护").tag(true)
+            Text("本机概览").tag(false)
+        }
+        .labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(width: 220)
     }
 }
 

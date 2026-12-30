@@ -27,9 +27,12 @@ import SwiftUI
     await model.refresh(home: home.path, inspect: true)
     expect(model.rules.map(\.accessLabel) == ["可写", "路径不存在", "可写"], "仅检查当前进程权限")
     expect(model.watched.first?.accessLabel == "可写", "关注也检查")
-    let view = FileProtectionPage(model: model).frame(width: 860, height: 520).padding(20).background(Color.white)
+    let view = VStack(alignment: .leading, spacing: 13) {
+        DashboardPicker(model: model)
+        FileProtectionPage(model: model)
+    }.frame(width: 860, height: 560).padding(20).background(Color.white)
     let host = NSHostingView(rootView: view)
-    host.frame = CGRect(x: 0, y: 0, width: 900, height: 560)
+    host.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
     host.layoutSubtreeIfNeeded()
     guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
         fatalError("文件保护页离屏渲染失败")
@@ -39,6 +42,20 @@ import SwiftUI
     expect(Set(bytes as Data).count > 32, "文件保护页非空白")
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
+    func picker(in view: NSView) -> NSSegmentedControl? {
+        if let control = view as? NSSegmentedControl, control.segmentCount == 2 { return control }
+        for child in view.subviews {
+            if let control = picker(in: child) { return control }
+        }
+        return nil
+    }
+    guard let navigation = picker(in: host) else { fatalError("缺少页面选择器") }
+    expect(model.showingFiles && navigation.selectedSegment == 0, "默认打开文件保护")
+    for index in [1, 0] {
+        navigation.selectedSegment = index
+        expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
+        expect(model.showingFiles == (index == 0), "概览与文件保护双向切换")
+    }
     model.remove(source.path)
     expect(FileProtectionModel(defaults: defaults).watched.isEmpty && model.rules.count == 3, "取消关注保留规则")
     try Data("{}".utf8).write(to: policy)

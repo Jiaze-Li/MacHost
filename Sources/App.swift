@@ -141,15 +141,12 @@ struct Dashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Label("本机概览", systemImage: "desktopcomputer").font(.title2.bold())
-                if files.showingFiles {
-                    Label(model.disk.displayed(at: Date()).title, systemImage: "shield").foregroundStyle(.secondary)
-                }
+                DashboardPicker(model: files)
                 Spacer()
-                Button(files.showingFiles ? "返回概览" : "文件保护", systemImage: files.showingFiles ? "chevron.backward" : "lock.doc") {
-                    files.showingFiles.toggle()
-                }.buttonStyle(.borderedProminent)
-                if !files.showingFiles {
+                if files.showingFiles {
+                    Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
+                        .foregroundStyle(.secondary)
+                } else {
                     Text(ProcessInfo.processInfo.operatingSystemVersionString)
                     Text("内存 \(ProcessInfo.processInfo.physicalMemory >> 30) GB")
                     Text("清单更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
