@@ -28,7 +28,7 @@ enum Command {
 
 extension Command {
     static func gate(bytes: Int64) -> Admission.Result {
-        let lock = IncidentLock(url: URL(fileURLWithPath: "/var/db/machost/incident"))
+        let lock = Control.system.incident
         if lock.active { return .locked }
         let start = Reading.sample()
         Thread.sleep(forTimeInterval: 2)

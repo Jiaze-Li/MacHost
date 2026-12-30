@@ -77,10 +77,14 @@ enum Host {
         for line in reply.text.split(separator: "\n") {
             let row = line.trimmingCharacters(in: .whitespaces)
             if row == "disabled services = {" || row == "}" { continue }
-            let parts = row.components(separatedBy: " => ")
-            guard parts.count == 2, ["enabled", "disabled"].contains(parts[1]) else { return nil }
-            result[parts[0].trimmingCharacters(in: CharacterSet(charactersIn: "\""))] =
-                parts[1] == "disabled" ? "已禁用" : "显式启用"
+            guard let split = row.range(of: " => ", options: .backwards) else { return nil }
+            let value = row[split.upperBound...]
+            guard value == "enabled" || value == "disabled" else { return nil }
+            var label = row[..<split.lowerBound]
+            if label.count >= 2 && label.first == "\"" && label.last == "\"" {
+                label = label.dropFirst().dropLast()
+            }
+            result[String(label)] = value == "disabled" ? "已禁用" : "显式启用"
         }
         return result
     }

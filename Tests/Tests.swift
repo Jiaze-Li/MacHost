@@ -19,7 +19,8 @@ func expect(_ ok: Bool, _ message: String) {
         let reply = Host.Reply(code: 0, text: "\tstate = not running\n\tlast exit code = 126\n\t\tstate = active")
         precondition(Host.status(reply) == ("已加载 · 空闲", "126"))
         precondition(Host.overrides(.init(code: 0, text: "invalid")) == nil)
-        let flags = Host.overrides(.init(code: 0, text: "disabled services = {\n\t\"test.job\" => disabled\n}"))
+        let flags = Host.overrides(.init(code: 0, text: "disabled services = {\n\t\"test.job\" => disabled\n\t\"job => name\" => enabled\n}"))
+        precondition(flags?["job => name"] == "显式启用")
         precondition(flags?["test.job"] == "已禁用")
         precondition(Host.validLabel("org.example.worker-1"))
         for bad in ["", "../other", "a\nb", "a b", String(repeating: "a", count: 256)] {

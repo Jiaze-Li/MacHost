@@ -20,7 +20,19 @@ func expect(_ ok: Bool, _ message: String) {
             let state = Control(directory: root)
             var guardService = Guardian(control: state, requestPowerOff: { false })
             guardService.receive(10, free: 50_000_000_000)
-            expect(state.ready(at: 15) && !state.ready(at: 26), "健康心跳才放行，失联关闭入口")
+            let reader = Control(directory: root)
+            expect(!reader.incident.active && reader.ready(at: 15), "健康心跳独立于事故锁")
+            let start = ProcessInfo.processInfo.systemUptime
+            var polls = 0
+            let result = Supervisor.run(["/bin/sleep", "8"], seconds: 10) {
+                polls += 1
+                if polls == 2 { guardService.receive(11, free: 50_000_000_000, restriction: .stop) }
+                return reader.mustStop(at: 11)
+            }
+            expect(result == .finished(75) && !reader.incident.active &&
+                   ProcessInfo.processInfo.systemUptime - start < 3, "运行中收到停止心跳应立即终止，无需事故锁")
+            guardService.receive(12, free: 50_000_000_000)
+            expect(state.ready(at: 15) && !state.ready(at: 28), "健康心跳才放行，失联关闭入口")
         }
         do {
             let state = Control(directory: root)

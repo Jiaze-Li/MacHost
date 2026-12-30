@@ -66,6 +66,7 @@ struct Guardian {
         if action == .allow || (action == .hold && restriction == .stop) { action = restriction }
         let published: Action = (free ?? -1) < 0 && action == .hold ? .stop : action
         let mode = sentinel.recovering ? "recovery" : "live"
+        // Each sample publishes admission and stop independently of the persistent incident lock.
         try? "\(second) \(level) \(free ?? -1) \(mode) \(published.rawValue) \(control.session)".write(to: control.heartbeat, atomically: true, encoding: .utf8)
         return action
     }
@@ -114,6 +115,7 @@ enum Supervisor {
                 return .uncertain
             }
             if info.si_pid == pid { break }
+            // WNOHANG returns immediately while the leader runs. Poll the live heartbeat every 50 ms.
             let unsafe = stop()
             if unsafe || now() >= deadline {
                 interrupted = unsafe ? 75 : 124
