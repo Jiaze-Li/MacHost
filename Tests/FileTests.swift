@@ -45,16 +45,22 @@ import SwiftUI
     await model.refresh(home: home.path)
     expect(model.rules.isEmpty && model.issue != nil, "无效规则不能保留过期状态")
     expect(ArchiveCheck.run(source, source).contains("未核验"), "拒绝相同目录")
-    let ok = "SpinLab｜封存副本 字节一致，符合 root 只读基线｜整库 未核验。输入未判定为只读，请保留，另验独立备份及库内关系。\n"
-    let exposed = ok.replacingOccurrences(of: "基线", with: "基线，上层路径未受保护")
+    let ok = #"["current",true,true]"#
     func report(_ code: Int32, _ text: String) -> String {
-        ArchiveCheck.summary(.init(status: code, data: Data(text.utf8)))
+        ArchiveCheck.summary(.init(status: code, data: Data(text.utf8)), request: "current")
     }
     expect(report(0, ok).contains("符合本次权限基线"), "仅报告本次核验范围")
-    expect(report(1, exposed).contains("上层路径未受保护"), "路径风险独立显示")
-    for result in [report(1, ok), report(0, exposed), report(0, ok + ok), report(0, "SpinLab｜封存副本 ")] {
-        expect(result.hasPrefix("未核验"), "拒绝不完整或与状态矛盾的报告")
+    expect(report(0, #"["current",true,false]"#).contains("上层路径未受保护"), "路径风险独立显示")
+    expect(report(0, #"["current",false,true]"#).contains("副本权限未达标"), "副本权限独立显示")
+    expect(report(1, ok).contains("退出码 1"), "解释器失败")
+    expect(ArchiveCheck.summary(nil, request: "current").contains("启动"), "工具不可用")
+    expect(ArchiveCheck.summary(nil, request: "current", timedOut: true).contains("超时"), "超时")
+    for text in [ok + ok, "SpinLab｜封存副本 字节一致，符合 root 只读基线｜整库 未核验。",
+                 #"["old",true,true]"#, #"["current",1,true]"#, #"["current"]"#,
+                 #"["current",true]"#, #"["current",true,true,false]"#] {
+        expect(report(0, text).hasPrefix("未核验"), "拒绝错误请求、类型或字段数量")
     }
+    expect(report(3, ok).hasPrefix("未核验"), "失败状态不能携带成功报告")
     let equal = ArchiveCheck.run(source, archive)
     expect(equal.hasPrefix("未通过") && equal.contains("字节一致"), "内容相同但未保护不能报通过")
     try Data("changed".utf8).write(to: archive.appendingPathComponent("file"))

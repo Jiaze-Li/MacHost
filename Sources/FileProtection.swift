@@ -63,26 +63,48 @@ enum ArchiveCheck {
         guard localDirectory(source), localDirectory(archive), source.path != archive.path else {
             return "未核验，请选择两个不同的本地目录。"
         }
-        let reply = SystemTool.run(["/usr/bin/python3", "-I", "-B", "-c", BatchScript.code, "--batch",
-                                    source.path, archive.path], timeout: 120)
-        return summary(reply)
+        // Correlate replies with this invocation. The ID does not authenticate the interpreter.
+        let request = UUID().uuidString
+        var timedOut = false
+        let script = "__name__ = '__machost__'\n" + BatchScript.code
+        let reply = SystemTool.run(["/usr/bin/python3", "-I", "-B", "-c", script, request,
+                                    source.path, archive.path], timeout: 120, onTimeout: { timedOut = true })
+        return summary(reply, request: request, timedOut: timedOut)
     }
 
-    static func summary(_ reply: SystemTool.Reply?) -> String {
-        let unknown = "未核验，工具不可用、超时（120 秒）或结果异常。"
-        guard let reply, let text = String(data: reply.data, encoding: .utf8) else { return unknown }
-        // Accept only a complete batch-only response paired with its expected exit code.
-        let baseline = "字节一致，符合 root 只读基线"
-        let writable = "字节一致，副本权限未达标"
-        let exposed = "，上层路径未受保护"
-        for seal in [baseline, baseline + exposed, writable, writable + exposed, "读取失败或副本不符"] {
-            let line = "SpinLab｜封存副本 \(seal)｜整库 未核验。输入未判定为只读，请保留，另验独立备份及库内关系。\n"
-            guard text == line, reply.status == (seal == baseline ? 0 : 1) else { continue }
-            return seal == baseline
-                ? "字节一致，副本和上层路径符合本次权限基线。请保留原件，另验独立备份。"
-                : "未通过 · " + seal + "。请保留原件。"
+    private struct Report: Decodable {
+        let request: String
+        let flags: (locked: Bool, anchored: Bool)?
+
+        init(from decoder: Decoder) throws {
+            var fields = try decoder.unkeyedContainer()
+            request = try fields.decode(String.self)
+            flags = fields.isAtEnd ? nil : try (fields.decode(Bool.self), fields.decode(Bool.self))
+            guard fields.isAtEnd else {
+                throw DecodingError.dataCorruptedError(in: fields, debugDescription: "Unexpected batch fields")
+            }
         }
-        return unknown
+    }
+
+    static func summary(_ reply: SystemTool.Reply?, request: String, timedOut: Bool = false) -> String {
+        if timedOut { return "未核验，核验超时（120 秒）。" }
+        guard let reply else { return "未核验，无法启动 Python 或核验进程异常中断。" }
+        guard reply.status == 0 || reply.status == 3 else {
+            return "未核验，Python 核验工具运行失败（退出码 \(reply.status)）。"
+        }
+        let invalid = "未核验，核验工具返回的结果格式或请求标识异常。"
+        guard let report = try? JSONDecoder().decode(Report.self, from: reply.data),
+              report.request == request else { return invalid }
+        if reply.status == 3 {
+            return report.flags == nil ? "未通过 · 读取失败或副本不符。请保留原件。" : invalid
+        }
+        guard let flags = report.flags else { return invalid }
+        if flags.locked && flags.anchored {
+            return "字节一致，副本和上层路径符合本次权限基线。请保留原件，另验独立备份。"
+        }
+        let seal = flags.locked ? "符合 root 只读基线" : "副本权限未达标"
+        let risk = flags.anchored ? "" : "，上层路径未受保护"
+        return "未通过 · 字节一致，" + seal + risk + "。请保留原件。"
     }
 }
 

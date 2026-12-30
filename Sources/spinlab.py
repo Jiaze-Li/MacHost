@@ -52,17 +52,15 @@ class Tree:
         finally:
             os.close(fd)
 
-    def check(self, fd):
+    def check(self, fd, parent_fd, name):
         info = os.fstat(fd)
-        if stat.S_ISDIR(info.st_mode):
-            self.locked &= info.st_uid == 0 and not (info.st_mode & 0o022)
-            self.locked &= not os.access(".", os.W_OK, dir_fd=fd)
-        else:
-            self.locked &= info.st_uid == 0 and not (info.st_mode & 0o222)
+        forbidden = 0o022 if stat.S_ISDIR(info.st_mode) else 0o222
+        writable = os.access(name, os.W_OK, dir_fd=parent_fd)
+        self.locked &= info.st_uid == 0 and not (info.st_mode & forbidden) and not writable
         return info
 
     def visit(self, fd, prefix, metadata):
-        before = self.check(fd)
+        before = self.check(fd, fd, ".")
         self.identities.add((before.st_dev, before.st_ino))
         for name in os.listdir(fd):
             path = prefix + name
@@ -78,8 +76,7 @@ class Tree:
                     self.directories.add(path)
                     self.visit(child, path + "/", metadata)
                 else:
-                    self.check(child)
-                    self.locked &= not os.access(name, os.W_OK, dir_fd=fd)
+                    self.check(child, fd, name)
                     self.identities.add((item.st_dev, item.st_ino))
                     digest = hashlib.sha256()
                     data = bytearray()
@@ -162,5 +159,14 @@ def main():
     return 0 if (not args.batch or protected) and (not args.recovery or matched) else 1
 
 
-if __name__ == "__main__":
+if __name__ == "__machost__":
+    require(os.geteuid() != 0)
+    request, source, archive = sys.argv[1:]
+    try:
+        locked, anchored = batch(source, archive)
+    except (OSError, ValueError, RecursionError):
+        print(json.dumps([request]))
+        sys.exit(3)
+    print(json.dumps([request, locked, anchored]))
+elif __name__ == "__main__":
     sys.exit(main())

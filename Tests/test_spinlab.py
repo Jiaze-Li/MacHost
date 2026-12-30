@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -69,6 +71,14 @@ class Audit(unittest.TestCase):
         data["files"][-1] = dict(path="../../escape", size=0, sha256="")
         self.manifest.write_text(json.dumps(data))
         self.assertRaises(ValueError, self.verify)
+
+    def test_batch_cli_preserves_text_and_status(self):
+        result = subprocess.run([sys.executable, "-I", "-B", "Sources/spinlab.py", "--batch",
+                                 self.a / "storage", self.b / "storage"],
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "SpinLab｜封存副本 字节一致，副本权限未达标，上层路径未受保护｜整库 未核验。"
+                                        "输入未判定为只读，请保留，另验独立备份及库内关系。\n")
 
     def test_batch(self):
         a, b = str(self.a / "storage"), str(self.b / "storage")
