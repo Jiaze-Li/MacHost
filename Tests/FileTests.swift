@@ -1,0 +1,85 @@
+import SwiftUI
+
+@MainActor func testFileProtection() async throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let policy = home.appendingPathComponent("dotfiles/data-guard/paths.json")
+    try fm.createDirectory(at: policy.deletingLastPathComponent(), withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: home) }
+    let suite = UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let source = home.appendingPathComponent("Source A")
+    let archive = home.appendingPathComponent("Archive")
+    for dir in [source, archive] {
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        try Data("sample".utf8).write(to: dir.appendingPathComponent("file"))
+    }
+    let model = FileProtectionModel(defaults: defaults)
+    let json = #"{"data":["~/Source A"],"config":["~/missing"],"remove":["~/Archive"]}"#
+    try Data(json.utf8).write(to: policy)
+    model.watch([source.path, source.path])
+    expect(FileProtectionModel(defaults: defaults).watched.count == 1, "关注去重并保留")
+    await model.refresh(home: home.path)
+    expect(model.rules.map(\.source) == [.data, .config, .remove], "三种静态规则来源")
+    expect(model.rules.allSatisfy { $0.accessLabel == "未核验" }, "加载清单不探测目标")
+    expect(model.rules[0].matches("source", .data) && !model.rules[0].matches("", .watch), "路径搜索和来源筛选")
+    await model.refresh(home: home.path, inspect: true)
+    expect(model.rules.map(\.accessLabel) == ["可写", "路径不存在", "可写"], "仅检查当前进程权限")
+    expect(model.watched.first?.accessLabel == "可写", "关注也检查")
+    let view = VStack(alignment: .leading, spacing: 13) {
+        DashboardPicker(model: model)
+        FileProtectionPage(model: model)
+    }.frame(width: 860, height: 560).padding(20).background(Color.white)
+    let host = NSHostingView(rootView: view)
+    host.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
+    host.layoutSubtreeIfNeeded()
+    guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+        fatalError("文件保护页离屏渲染失败")
+    }
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    guard let bytes = bitmap.cgImage?.dataProvider?.data else { fatalError("缺少图像") }
+    expect(Set(bytes as Data).count > 32, "文件保护页非空白")
+    try bitmap.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
+    func picker(in view: NSView) -> NSSegmentedControl? {
+        if let control = view as? NSSegmentedControl, control.segmentCount == 2 { return control }
+        for child in view.subviews {
+            if let control = picker(in: child) { return control }
+        }
+        return nil
+    }
+    guard let navigation = picker(in: host) else { fatalError("缺少页面选择器") }
+    expect(model.showingFiles && navigation.selectedSegment == 0, "默认打开文件保护")
+    for index in [1, 0] {
+        navigation.selectedSegment = index
+        expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
+        expect(model.showingFiles == (index == 0), "概览与文件保护双向切换")
+    }
+    model.remove(source.path)
+    expect(FileProtectionModel(defaults: defaults).watched.isEmpty && model.rules.count == 3, "取消关注保留规则")
+    try Data("{}".utf8).write(to: policy)
+    await model.refresh(home: home.path)
+    expect(model.rules.isEmpty && model.issue != nil, "无效规则不能保留过期状态")
+    expect(ArchiveCheck.run(source, source).contains("未核验"), "拒绝相同目录")
+    let ok = #"["current",true,true]"#
+    func report(_ code: Int32, _ text: String) -> String {
+        ArchiveCheck.summary(.init(status: code, data: Data(text.utf8)), request: "current")
+    }
+    expect(report(0, ok).contains("符合本次权限基线"), "仅报告本次核验范围")
+    expect(report(0, #"["current",true,false]"#).contains("上层路径未受保护"), "路径风险独立显示")
+    expect(report(0, #"["current",false,true]"#).contains("副本权限未达标"), "副本权限独立显示")
+    expect(report(1, ok).contains("退出码 1"), "解释器失败")
+    expect(ArchiveCheck.summary(nil, request: "current").contains("启动"), "工具不可用")
+    expect(ArchiveCheck.summary(nil, request: "current", timedOut: true).contains("超时"), "超时")
+    for text in [ok + ok, "SpinLab｜封存副本 字节一致，符合 root 只读基线｜整库 未核验。",
+                 #"["old",true,true]"#, #"["current",1,true]"#, #"["current"]"#,
+                 #"["current",true]"#, #"["current",true,true,false]"#] {
+        expect(report(0, text).hasPrefix("未核验"), "拒绝错误请求、类型或字段数量")
+    }
+    expect(report(3, ok).hasPrefix("未核验"), "失败状态不能携带成功报告")
+    let equal = ArchiveCheck.run(source, archive)
+    expect(equal.hasPrefix("未通过") && equal.contains("字节一致"), "内容相同但未保护不能报通过")
+    try Data("changed".utf8).write(to: archive.appendingPathComponent("file"))
+    expect(ArchiveCheck.run(source, archive).contains("读取失败或副本不符"), "内容不一致")
+}

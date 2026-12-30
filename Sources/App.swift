@@ -117,6 +117,7 @@ enum Page: String, CaseIterable {
 
 struct Dashboard: View {
     @StateObject private var model = Model()
+    @StateObject private var files = FileProtectionModel()
     @Environment(\.scenePhase) var phase
 
     private func jobs(_ s: Overview, _ tab: Page) -> [Job] {
@@ -140,16 +141,23 @@ struct Dashboard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Label("本机概览", systemImage: "desktopcomputer").font(.title2.bold())
+                DashboardPicker(model: files)
                 Spacer()
-                Text(ProcessInfo.processInfo.operatingSystemVersionString)
-                Text("内存 \(ProcessInfo.processInfo.physicalMemory >> 30) GB")
-                Text("清单更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
-                Button(model.loading ? "采集中…" : "刷新", systemImage: "arrow.clockwise") {
-                    Task { await model.refresh() }
-                }.keyboardShortcut("r").disabled(model.loading)
+                if files.showingFiles {
+                    Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(ProcessInfo.processInfo.operatingSystemVersionString)
+                    Text("内存 \(ProcessInfo.processInfo.physicalMemory >> 30) GB")
+                    Text("清单更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
+                    Button(model.loading ? "采集中…" : "刷新", systemImage: "arrow.clockwise") {
+                        Task { await model.refresh() }
+                    }.keyboardShortcut("r").disabled(model.loading)
+                }
             }
-            if let s = model.overview {
+            if files.showingFiles {
+                FileProtectionPage(model: files).task { await files.refresh() }
+            } else if let s = model.overview {
                 DiskPanel(snapshot: s, status: model.disk)
                 if !s.warnings.isEmpty { Text(Set(s.warnings).sorted().joined(separator: " · ")).foregroundStyle(.orange) }
                 Picker("", selection: $model.page) {

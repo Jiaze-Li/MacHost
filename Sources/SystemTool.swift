@@ -5,7 +5,7 @@ enum SystemTool {
     struct Reply { let status: Int32; let data: Data }
 
     static func run(_ args: [String], timeout: Double, statusOnly: Bool = false,
-                    onLaunch: () -> Void = {}) -> Reply? {
+                    onTimeout: () -> Void = {}, onLaunch: () -> Void = {}) -> Reply? {
         guard let path = args.first, path.hasPrefix("/"), timeout > 0 else { return nil }
         let pipe = Pipe()
         let input = pipe.fileHandleForReading
@@ -63,6 +63,7 @@ enum SystemTool {
             else if result == 0 { usleep(10_000) }
             else if errno != EINTR { running = false; return nil }
         }
+        onTimeout()
         return nil
     }
 }

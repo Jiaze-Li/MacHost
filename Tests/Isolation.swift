@@ -267,8 +267,9 @@ func expect(_ ok: Bool, _ message: String) {
         }
         do {
             let start = ProcessInfo.processInfo.systemUptime
-            let reply = SystemTool.run(["/bin/sleep", "2"], timeout: 0.15)
-            expect(reply == nil && ProcessInfo.processInfo.systemUptime - start < 1.5, "系统工具挂起时按本地时钟超时，不能把无输出当成功")
+            var timedOut = false
+            let reply = SystemTool.run(["/bin/sleep", "2"], timeout: 0.15, onTimeout: { timedOut = true })
+            expect(timedOut && reply == nil && ProcessInfo.processInfo.systemUptime - start < 1.5, "系统工具挂起时按本地时钟超时，不能把无输出当成功")
         }
         do {
             let output = SystemTool.run(["/usr/bin/head", "-c", "4194305", "/dev/zero"], timeout: 5)

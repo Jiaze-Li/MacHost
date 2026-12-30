@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := .build/BatchScript.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
 APP := .build/MacHost.app
 BIN := $(APP)/Contents/MacOS/MacHost
@@ -19,6 +19,11 @@ $(BIN): $(CORE) $(VIEW) Sources/App.swift Sources/Info.plist Sources/MacHost.icn
 	/usr/bin/codesign --force --sign - $(APP)
 	/usr/bin/codesign --verify --strict $(APP)
 
+# Keep the verifier in the signed binary. Never look up a script at runtime.
+.build/BatchScript.swift: Sources/spinlab.py Makefile
+	mkdir -p .build
+	/usr/bin/python3 -I -B -c 'import pathlib; print("enum BatchScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/spinlab.py").read_text() + "\n\"\"\"# }")' > $@
+
 test: .build/tests build isolation .build/vm-guardian service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
@@ -27,9 +32,9 @@ test: .build/tests build isolation .build/vm-guardian service
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
 	$(TIMEOUT) 10 .build/tests
 	$(TIMEOUT) 20 sh Tests/cli.sh
-.build/tests: $(CORE) $(VIEW) Tests/Tests.swift Makefile
+.build/tests: $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift Makefile
 	mkdir -p .build
-	$(SWIFTC) -parse-as-library $(CORE) $(VIEW) Tests/Tests.swift -o $@
+	$(SWIFTC) -parse-as-library $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift -o $@
 
 status: $(BIN)
 	$(TIMEOUT) 20 $(BIN) --status
