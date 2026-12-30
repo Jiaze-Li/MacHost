@@ -1,0 +1,3 @@
+.build/
+.DS_Store
+data-guard/paths.json

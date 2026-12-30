@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+bin=.build/machost
+result=$("$bin" replay 0:20000 60:19000 120:18000 180:17000 240:16000 300:15000)
+test "$result" = 'SIMULATION
+0 hold
+60 stop
+120 stop
+180 stop
+240 stop
+300 shutdown'
+if "$bin" replay 0:50000 0:1000; then exit 1; else test "$?" = 64; fi
+if "$bin" gate heavy; then exit 1; else test "$?" = 75; fi
+if "$bin" gate light 0; then exit 1; else test "$?" = 64; fi
+if "$bin" gate light 9000000000000; then exit 1; else test "$?" = 75; fi
+"$bin" status | grep 'APFS .*对象 .*swap .*内存压力' >/dev/null
+printf '%s' '[{"entry":"old"}]' | "$bin" catalog | grep -F '未知 | 未知 | old | 未知 | 未知' >/dev/null
+if "$bin" run light 9000000000000 3 -- /usr/bin/true; then exit 1; else test "$?" = 75; fi
+# The test driver must never arm on a physical Mac or in an ordinary user session.
+if .build/vm-guardian; then exit 1; else test "$?" = 77; fi
+"$bin" protection | grep -E '^(stale|level=)' >/dev/null
+# A read-only comparison cannot certify runtime enforcement.
+report='{"data":8,"config":9,"deletionOnly":["webLibraryRepoPath"],"clients":{"codex":"drift","claude":"match","codex-api":"missing","shell":"match","swift":"match"}}'
+comparison=$(printf '%s' "$report" | "$bin" permissions diff)
+echo "$comparison" | grep -F 'codex: drift' >/dev/null
+echo "$comparison" | grep -F 'codex-api: missing' >/dev/null
+echo "$comparison" | grep -F 'webLibraryRepoPath' >/dev/null
+echo "$comparison" | grep -F '运行时未验证' >/dev/null
+if echo "$comparison" | grep -F 'claude: match'; then exit 1; fi
+# An incomplete or forged report must not look healthy.
+for invalid in '{"data":8,"config":9,"deletionOnly":[],"clients":{}}' \
+    '{"data":8,"config":9,"deletionOnly":["fake\nstatus"],"clients":{"codex":"match"}}'; do
+    if printf '%s' "$invalid" | "$bin" permissions diff; then exit 1; else test "$?" = 64; fi
+done
+all=$(printf '%s' "$report" | "$bin" permissions status)
+echo "$all" | grep -F 'claude: match' >/dev/null
+echo "$all" | grep -F '配置匹配 3/5' >/dev/null

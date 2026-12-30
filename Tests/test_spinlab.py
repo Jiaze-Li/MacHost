@@ -1,0 +1,105 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import tempfile
+import unittest
+
+api = runpy.run_path("Sources/spinlab.py")
+batch, recovery = api["batch"], api["recovery"]
+
+
+class Audit(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.a = self.root / "spinlab-backup-1"
+        self.b = self.root / "restore"
+        files = {"storage/.raw": b"sample", "records/empty": b"",
+                 api["DATABASE"]: b"opaque", api["VERSION"]: b'{"version":2}'}
+        rows = []
+        for name, value in files.items():
+            path = self.a / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value)
+            rows.append(dict(path=name, size=len(value), sha256=hashlib.sha256(value).hexdigest()))
+        shutil.copytree(self.a, self.b)
+        self.manifest = self.a / api["MANIFEST"]
+        self.manifest.write_text(json.dumps(dict(formatVersion=1, layoutVersion=2,
+            createdAtUTC="1", directories=["storage", "records", "_spinlab"], files=rows)))
+        self.marker = self.b / api["MARKER"]
+        self.marker.write_text(json.dumps(dict(backupName=self.a.name, backupCreatedAtUTC="1", libraryId=None)))
+
+    def verify(self):
+        return recovery(str(self.a), str(self.b))
+
+    def test_same_volume(self):
+        self.assertFalse(self.verify())
+        self.assertFalse(self.verify())
+
+    def test_stale_or_interrupted(self):
+        self.marker.write_text(self.marker.read_text().replace("backup-1", "backup-0"))
+        self.assertRaises(ValueError, self.verify)
+        self.marker.unlink()
+        self.assertRaises(KeyError, self.verify)
+        self.manifest.unlink()
+        self.assertRaises(KeyError, self.verify)
+
+    def test_actual_loss(self):
+        for relative in ["storage/.raw", "records/empty", api["DATABASE"]]:
+            target = self.b / relative
+            target.unlink()
+            self.assertRaises(ValueError, self.verify)
+            shutil.copyfile(self.a / relative, target)
+            target.write_bytes(b"broken")
+            self.assertRaises(ValueError, self.verify)
+            shutil.copyfile(self.a / relative, target)
+            self.assertFalse(self.verify())
+
+    def test_manifest(self):
+        data = json.loads(self.manifest.read_text())
+        data["files"].append(data["files"][0])
+        self.manifest.write_text(json.dumps(data))
+        self.assertRaises(ValueError, self.verify)
+        data["files"][-1] = dict(path="../../escape", size=0, sha256="")
+        self.manifest.write_text(json.dumps(data))
+        self.assertRaises(ValueError, self.verify)
+
+    def test_batch(self):
+        a, b = str(self.a / "storage"), str(self.b / "storage")
+        self.assertEqual(batch(a, b), (False, False))
+        self.assertRaises(ValueError, batch, a, a)
+        target = Path(b) / ".raw"
+        with target.open("r+b") as handle:
+            handle.write(b"Damage")
+            handle.flush()
+            self.assertRaises(ValueError, batch, a, b)
+        target.unlink()
+        target.symlink_to(Path(a) / ".raw")
+        self.assertRaises(ValueError, batch, a, b)
+        target.unlink()
+        os.link(Path(a) / ".raw", target)
+        self.assertRaises(ValueError, batch, a, b)
+
+    def test_ancestor_is_independent(self):
+        with tempfile.TemporaryDirectory(dir="/private/tmp") as folder:
+            tree = api["Tree"](folder)
+            self.assertTrue(tree.anchored)
+            self.assertFalse(tree.locked)
+            child = Path(folder) / "child"
+            child.mkdir()
+            self.assertFalse(api["Tree"](str(child)).anchored)
+
+    def test_links_and_moves(self):
+        alias = self.root / "alias"
+        alias.symlink_to(self.b)
+        self.assertRaises(OSError, recovery, str(self.a), str(alias))
+        self.b.rename(self.root / "lost")
+        self.assertRaises(OSError, self.verify)
+
+
+if __name__ == "__main__":
+    unittest.main()
