@@ -69,6 +69,15 @@ class Inventory(unittest.TestCase):
         self.install('former', 'back')
         self.assertIn('retired entry shared/former', self.scan()['alerts'])
 
+    def test_retirement_keeps_source_and_archive(self):
+        roles = self.policy['tools']['former']
+        for role in ('source', 'archive'):
+            roles[role] = str(self.root / role)
+        self.assertEqual(self.scan()['alerts'], ['missing former/archive', 'missing former/source'])
+        for role in ('source', 'archive'):
+            Path(roles[role]).mkdir()
+        self.assertFalse(self.scan()['alerts'])
+
     def test_tool(self):
         script = self.root / 'script'
         script.write_text('exit 1')

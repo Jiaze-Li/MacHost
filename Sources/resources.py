@@ -171,14 +171,15 @@ class Audit:
             for role, value in parts.items():
                 key = f'{name}/{role}'
                 path = absolute(value)
+                should_retire = name in self.retired and role not in ('source', 'archive')
                 try:
                     try:
                         path.lstat()
                     except FileNotFoundError:
-                        if name not in self.retired:
+                        if not should_retire:
                             self.alerts.add('missing ' + key)
                         continue
-                    if name in self.retired and role not in ('source', 'archive'):
+                    if should_retire:
                         self.alerts.add('retired residue ' + key)
                     self.record('tool:' + key, path)
                 except (OSError, ValueError, RuntimeError) as exc:
