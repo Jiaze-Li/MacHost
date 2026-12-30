@@ -1,9 +1,10 @@
+TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
 VIEW := Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift
 APP := .build/MacHost.app
 BIN := $(APP)/Contents/MacOS/MacHost
 # All Swift binaries share the same deployment target across test, build and Tart.
-SWIFTC := /usr/bin/timeout -k 5 90 /usr/bin/swiftc -target arm64-apple-macosx15.0 -j 2 -module-cache-path .build/modules
+SWIFTC := $(TIMEOUT) -k 5 90 /usr/bin/swiftc -target arm64-apple-macosx15.0 -j 2 -module-cache-path .build/modules
 
 .DELETE_ON_ERROR:
 .PHONY: build test status
@@ -20,21 +21,21 @@ $(BIN): $(CORE) $(VIEW) Sources/App.swift Sources/Info.plist Sources/MacHost.icn
 
 test: .build/tests build isolation .build/vm-guardian service
 	/bin/sh -n Runner/enable.sh
-	/usr/bin/timeout 15 /usr/bin/python3 -I -B Tests/test_runner.py
+	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
-	/usr/bin/timeout 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
-	/usr/bin/timeout 10 .build/tests
-	/usr/bin/timeout 20 sh Tests/cli.sh
+	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
+	$(TIMEOUT) 10 .build/tests
+	$(TIMEOUT) 20 sh Tests/cli.sh
 .build/tests: $(CORE) $(VIEW) Tests/Tests.swift Makefile
 	mkdir -p .build
 	$(SWIFTC) -parse-as-library $(CORE) $(VIEW) Tests/Tests.swift -o $@
 
 status: $(BIN)
-	/usr/bin/timeout 20 $(BIN) --status
+	$(TIMEOUT) 20 $(BIN) --status
 
 .PHONY: isolation
 isolation: .build/isolation
-	/usr/bin/timeout -k 2 25 .build/isolation
+	$(TIMEOUT) -k 2 25 .build/isolation
 .build/isolation: $(CORE) Tests/Isolation.swift Makefile
 	mkdir -p .build
 	$(SWIFTC) -parse-as-library $(CORE) Tests/Isolation.swift -o $@
@@ -52,11 +53,11 @@ vm-kit:
 
 .PHONY: test-copy
 test-copy:
-	/usr/bin/timeout -k 2 20 /usr/bin/python3 -B Tests/test_tart.py
+	$(TIMEOUT) -k 2 20 /usr/bin/python3 -B Tests/test_tart.py
 
 .PHONY: service
 service: .build/guardian build .build/isolation
-	/usr/bin/timeout 10 /bin/sh Tests/service.sh
+	$(TIMEOUT) 10 /bin/sh Tests/service.sh
 .build/guardian: $(CORE) Service/Main.swift Makefile
 	mkdir -p .build
 	$(SWIFTC) -parse-as-library $(CORE) Service/Main.swift -o $@

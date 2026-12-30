@@ -2,6 +2,7 @@
 
 MacHost monitors macOS resource pressure and reports file protection settings.
 Build on Apple silicon with macOS 26, Xcode command line tools and make.
+Install Homebrew coreutils if the system lacks /usr/bin/timeout.
 
     make test
     .build/machost status

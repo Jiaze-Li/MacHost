@@ -85,7 +85,8 @@ def stage(source, target, approved):
 def run_limited(command, log, seconds, *, lease=None):
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(Path.home()),
            "LANG": "en_US.UTF-8", "TMPDIR": "/private/tmp"}
-    args = ["/usr/bin/timeout", "-k", "15", str(seconds)] + command
+    timer = "/usr/bin/timeout" if Path("/usr/bin/timeout").exists() else "/opt/homebrew/bin/gtimeout"
+    args = [timer, "-k", "15", str(seconds)] + command
     deadline = time.monotonic() + seconds + 20
     with log.open("xb", buffering=0) as output, selectors.DefaultSelector() as ready:
         child = sp.Popen(args, env=env, cwd="/", stdin=sp.DEVNULL, start_new_session=True,

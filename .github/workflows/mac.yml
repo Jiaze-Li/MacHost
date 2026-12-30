@@ -25,4 +25,8 @@ jobs:
           python3 -B data-guard/test_guard.py
       - name: Test MacHost
         if: success() || failure()
-        run: make test
+        run: |
+          if [[ ! -x /usr/bin/timeout && ! -x /opt/homebrew/bin/gtimeout ]]; then
+            brew install coreutils
+          fi
+          make test
