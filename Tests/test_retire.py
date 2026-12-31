@@ -1,4 +1,5 @@
 """Exercise retirement with disposable files and a fake remote."""
+import io
 import json
 import os
 from pathlib import Path
@@ -160,6 +161,26 @@ class Retirement(unittest.TestCase):
         with patch.object(retire, "gh", return_value='{"private":false}'), self.assertRaises(ValueError):
             retire.apply(self.spec, self.token, True)
         self.assertTrue(self.file.exists())
+
+    def test_report_after_partial_removal(self):
+        second = self.home / "apps" / "other"
+        second.mkdir()
+        self.spec["roots"]["other"] = str(second)
+        token = retire.plan(self.spec)["approval"]
+        original = retire.remove_tree
+        def fail(parent, name, key, entries):
+            if key == "other":
+                raise OSError("busy")
+            original(parent, name, key, entries)
+        with patch.object(retire, "transfer", self.transfer), patch.object(retire, "remove_tree", fail):
+            with patch.object(sys, "stderr", new_callable=io.StringIO) as log:
+                with self.assertRaises(OSError):
+                    retire.apply(self.spec, token, True)
+                self.assertIn("removed: tool", log.getvalue())
+                self.assertIn("restored: other", log.getvalue())
+                self.assertIn("retirement-" + token[:24], log.getvalue())
+        self.assertFalse(self.root.exists())
+        self.assertTrue(second.is_dir())
 
     def test_partial_stage(self):
         second = self.home / "apps" / "other"

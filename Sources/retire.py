@@ -154,7 +154,7 @@ def transfer(repo, tag, archive, download):
     matches = [asset for asset in release['assets'] if asset['name'] == archive.name]
     require(len(matches) == 1 and matches[0].get('state') == 'uploaded'
             and matches[0].get('digest') == 'sha256:' + digest(archive),
-            'missing or mismatched backup asset')
+            f'missing or mismatched backup asset for {tag}; no removal')
     gh('release', 'download', tag, '-R', repo, '--pattern', archive.name, '--output', str(download))
 
 
@@ -231,6 +231,7 @@ def stage_and_remove(roots, entries):
     # Move into private sibling directories on the same volume. Never walk
     # newly introduced paths for deletion. Preserve remaining data on error.
     staged = {}
+    deleted = set()
     containers = []
     try:
         for key, root in roots.items():
@@ -245,18 +246,29 @@ def stage_and_remove(roots, entries):
             fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 remove_tree(fd, key, key, entries)
+                deleted.add(key)
+                print('removed:', key, file=sys.stderr, flush=True)
             finally:
                 os.close(fd)
     finally:
         for key, path in staged.items():
-            if os.path.lexists(path):
-                if not os.path.lexists(roots[key]):
-                    os.rename(path, roots[key])
-                else:
-                    print('Preserved staged files at', path, file=sys.stderr)
+            if key in deleted:
+                continue
+            try:
+                if os.path.lexists(roots[key]):
+                    print('Original path occupied. Inspect', path, file=sys.stderr)
+                    continue
+                os.rename(path, roots[key])
+                expected = {k: v for k, v in entries.items() if k.split('/')[0] == key}
+                intact = snapshot({key: roots[key]}) == expected
+                print('restored:' if intact else 'partial, recover from backup:', key, file=sys.stderr)
+            except (OSError, ValueError, RuntimeError) as error:
+                print('Inspect original and staged paths:', roots[key], path, error, file=sys.stderr)
         for path in containers:
-            if not any(path.iterdir()):
+            try:
                 path.rmdir()
+            except OSError:
+                print('Preserved staging directory:', path, file=sys.stderr)
     require(all(not os.path.lexists(p) for p in roots.values()), 'entry returned')
 
 
@@ -277,6 +289,7 @@ def apply(spec, token, remove):
         verify(download, entries)
         require(plan(spec)['approval'] == token, 'changed after backup')
         if remove:
+            print('Recovery:', spec['repository'], tag, expected, file=sys.stderr, flush=True)
             stage_and_remove(roots, entries)
     return dict(tag=tag, sha256=expected, entries=len(entries), removed=remove)
 
