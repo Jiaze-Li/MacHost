@@ -12,6 +12,7 @@ SRC = Path(__file__).resolve().parents[1] / 'Sources'
 PREFIX = (SRC / 'automation.py').read_text().split('if __name__')[0]
 FAKE = """
 def probe(args, **kw):
+    if args[1] == "print-disabled": return subprocess.CompletedProcess(args, 0, "")
     assert args[:2] == ['/bin/launchctl', 'print']
     result = os.environ['PROBE']
     return subprocess.CompletedProcess(args, 0 if result == 'loaded' else 113, '',
@@ -38,6 +39,41 @@ class Lifecycle(unittest.TestCase):
             path.write_bytes(self.data)
 
     probe = 'loaded'
+
+    def test_unrecognized_history_never_replaced(self):
+        history = self.park.parent / 'automation-history.json'
+        history.parent.mkdir(parents=True)
+        original = '{"entries": [], "events": []}'
+        history.write_text(original)
+        report = json.loads(self.cli('--recent'))
+        self.assertTrue(report['warnings'])
+        self.assertEqual(history.read_text(), original)
+
+    def test_weekly_changes_skip_incomplete_scans_and_do_not_retain_commands(self):
+        def recent():
+            return json.loads(self.cli('--recent'))['changes']
+        self.assertEqual(recent(), [])
+        monitor = self.agent.parent / 'example.sampler.plist'
+        job = dict(Label='example.sampler', ProgramArguments=['/bin/sh', str(self.home / 'old.sh'), 'private-arg'])
+        monitor.write_bytes(plistlib.dumps(job))
+        self.assertIn('新增', recent()[0])
+        job['ProgramArguments'][1] = str(self.home / 'new.sh')
+        monitor.write_bytes(plistlib.dumps(job))
+        events = recent()
+        self.assertIn('变更', events[0])
+        self.assertEqual(events, recent())
+        monitor.write_bytes(b'broken')
+        self.assertTrue(json.loads(self.cli('--recent'))['warnings'])
+        monitor.unlink()
+        events = recent()
+        self.assertEqual(len(events), 3)
+        self.assertIn('消失', events[0])
+        self.assertIn('example.sampler', events[0])
+        history = self.park.parent / 'automation-history.json'
+        self.assertNotIn('private-arg', history.read_text())
+        self.assertNotIn(str(self.home), history.read_text())
+        later = PROGRAM.replace("if __name__ == '__main__':", "time.time = lambda: 5000000000\nif __name__ == '__main__':")
+        self.assertEqual(json.loads(self.cli('--recent', program=later))['changes'], [])
 
     def test_inventory_only_folds_exact_script_path(self):
         script = self.home / 'dotfiles/mac-scripts/demo.sh'

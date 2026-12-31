@@ -23,6 +23,10 @@ struct Operations: Codable {
         var purpose, trigger, result: String?
         var actions: [Choice]?
 
+        var needsAttention: Bool {
+            ["脚本缺失", "解释器失效", "上次退出异常", "链接断开", "无执行权限"].contains { state.contains($0) }
+        }
+
         func matches(_ search: String) -> Bool {
             let fields = [title, state, detail, purpose, trigger, result].compactMap { $0 }
             let commands = actions?.map { $0.action.title } ?? []
@@ -32,10 +36,11 @@ struct Operations: Codable {
     var rows: [Row]
     var warnings: [String]
     var version: Int?
+    var changes: [String]?
 
     func visible(group: String, search: String, differences: Bool) -> [Row] {
         rows.filter { row in
-            (group.isEmpty || row.group == group) && (!differences || row.state != "一致") &&
+            (group.isEmpty || row.group == group || (group == "需要关注" && row.needsAttention)) && (!differences || row.state != "一致") &&
             row.matches(search)
         }
     }
@@ -85,8 +90,8 @@ enum OperationArea: String, CaseIterable {
         SystemTool.run(["/usr/bin/python3", "-I", "-B", "-c", code] + args, timeout: 45)
     }
 
-    func load(baseline: URL? = nil) throws -> Operations {
-        guard let reply = run(self == .automation ? ["--inventory"] : []), reply.status == 0 else { throw CocoaError(.fileReadUnknown) }
+    func load(baseline: URL? = nil, recordChanges: Bool = false) throws -> Operations {
+        guard let reply = run(self == .automation ? [recordChanges ? "--recent" : "--inventory"] : []), reply.status == 0 else { throw CocoaError(.fileReadUnknown) }
         var result = try JSONDecoder().decode(Operations.self, from: reply.data)
         guard self == .migration else { return result }
         result.version = 1
@@ -167,7 +172,7 @@ private struct OperationsList: View {
             search = ""
         }
         let source = area, file = baseline
-        let result = await Task.detached(priority: .utility) { try? source.load(baseline: file) }.value
+        let result = await Task.detached(priority: .utility) { try? source.load(baseline: file, recordChanges: source == .automation) }.value
         guard !Task.isCancelled, latestLoad == request else { return }
         report = result
         compared = file?.lastPathComponent
@@ -235,14 +240,32 @@ private struct OperationsList: View {
                     ScrollView { Text(report.warnings.joined(separator: " · ")).foregroundStyle(.orange) }
                         .frame(maxHeight: 48)
                 }
+                if area == .automation, let changes = report.changes, !changes.isEmpty {
+                    DisclosureGroup("最近 7 天的入口变化 · " + String(changes.count)) {
+                        ScrollView {
+                            Text(changes.joined(separator: "\n")).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxHeight: 106)
+                    }
+                }
                 let rows = report.visible(group: group, search: search, differences: differences)
                 HStack {
                     Picker("分组", selection: $group) {
                         Text("全部分组").tag("")
+                        if area == .automation {
+                            Text("需要关注").tag("需要关注")
+                        }
                         ForEach(Set(report.rows.map(\.group)).sorted(), id: \.self) { Text($0).tag($0) }
                     }.labelsHidden().frame(width: 185)
                     if compared != nil { Toggle("隐藏一致项", isOn: $differences) }
                     Text("\(rows.count) / \(report.rows.count)").monospacedDigit().foregroundStyle(.secondary)
+                    if area == .automation {
+                        let count = report.rows.filter(\.needsAttention).count
+                        if count > 0 {
+                            Button("需要关注 · " + String(count)) { group = "需要关注"; search = "" }
+                                .tint(.orange)
+                        }
+                    }
                     Spacer()
                     TextField(area == .automation ? "搜索名称、用途、运行方式、状态或结果" : "搜索名称、路径或状态", text: $search).textFieldStyle(.roundedBorder).frame(width: 290)
                 }

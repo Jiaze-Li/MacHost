@@ -108,10 +108,10 @@ def _move(home, item, token):
         os.close(old)
 
 
-def inventory(home):
+def inventory(home, track=None):
     issues = []
     notes = _notes(home, issues)
-    report = collect(home, notes)
+    report = collect(home, notes, track)
     rows, warnings = report['rows'], report['warnings']
     installed = {r['label']: r for r in rows if 'label' in r}
     warnings.extend(issues)
@@ -146,7 +146,7 @@ def inventory(home):
     linked = set()
     for row in rows:
         path = row.get('scriptPath')
-        if row['group'] == '用户启动项' and path in scripts:
+        if row['group'] in ('用户启动项', '手动工具') and path in scripts:
             row['detail'] += '\n' + scripts[path]['detail']
             linked.add(path)
     report['rows'] = [r for r in rows if r['group'] != '脚本正本' or r['scriptPath'] not in linked]
@@ -155,7 +155,82 @@ def inventory(home):
     return report
 
 
+def _recent(home):
+    import fcntl
+    import tempfile
+    folder = (home / PARK).parent
+    _directories(home, folder, create=True)
+    path = folder / 'automation-history.json'
+    current = {}
+
+    def track(key, title, definition):
+        digest = hashlib.sha256
+        current[digest(os.fsencode(key)).hexdigest()] = [title, digest(definition).hexdigest()]
+
+    # Serialize sampling and replacement across overlapping viewer refreshes.
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        report = inventory(home, track)
+        if report['warnings']:
+            report['warnings'].append('清单不完整，未更新变更记录')
+            return report
+        try:
+            old = json.loads(_read(path, 1 << 20, private=True))
+        except FileNotFoundError:
+            old = dict(entries=current, events=[])
+        if (not isinstance(old, dict) or set(old) != {'entries', 'events'}
+                or not isinstance(old['entries'], dict) or not isinstance(old['events'], list)
+                or len(old['events']) > 128):
+            raise ValueError('invalid history')
+        for key, item in old['entries'].items():
+            if (not re.fullmatch('[a-f0-9]{64}', key) or not isinstance(item, list) or len(item) != 2
+                    or not isinstance(item[0], str) or not re.fullmatch('[a-f0-9]{64}', item[1])):
+                raise ValueError('invalid entry')
+        for event in old['events']:
+            if (not isinstance(event, list) or len(event) != 3 or type(event[0]) is not int
+                    or event[1] not in ('新增', '变更', '消失') or not isinstance(event[2], str)):
+                raise ValueError('invalid event')
+        before = old['entries']
+        now = int(time.time())
+        events = []
+        for key in sorted(set(before) | set(current)):
+            if key not in before:
+                change = '新增'
+            elif key not in current:
+                change = '消失'
+            elif before[key][1] != current[key][1]:
+                change = '变更'
+            else:
+                continue
+            events.append([now, change, (current.get(key) or before[key])[0]])
+        events.extend(e for e in old['events'] if now - 7 * 86400 <= e[0] <= now)
+        events = events[:128]
+        report['changes'] = [time.strftime('%m-%d %H:%M', time.localtime(t)) + ' · ' + kind + ' · ' + title
+                             for t, kind, title in events]
+        updated = dict(entries=current, events=events)
+        if updated != old or not path.exists():
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                try:
+                    tmp.write(json.dumps(updated, ensure_ascii=False).encode())
+                    tmp.close()
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+        return report
+    finally:
+        os.close(fd)
+
+
 def lifecycle(home, args):
+    if args == ['--recent']:
+        try:
+            report = _recent(home)
+        except ERRORS:
+            report = inventory(home)
+            report['warnings'].append('最近变更不可用，未覆盖原记录')
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
     if args == ['--inventory']:
         print(json.dumps(inventory(home), ensure_ascii=False))
         return 0
