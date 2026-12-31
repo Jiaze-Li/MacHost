@@ -1,4 +1,5 @@
 import AppKit
+import Security
 
 enum ViewerInstall {
     enum Failure: Error { case unsafeDestination, signing, running, publish, verify }
@@ -10,8 +11,43 @@ enum ViewerInstall {
                        timeout: 10)?.status == 0
     }
 
+    static func identity(at path: URL) throws -> String {
+        let raw: String
+        do { raw = try String(contentsOf: path, encoding: .utf8) }
+        catch CocoaError.fileReadNoSuchFile { return "-" }
+        let fingerprint = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard fingerprint.utf8.count == 40, fingerprint.allSatisfy({ $0.isHexDigit }) else {
+            throw Failure.signing
+        }
+        return fingerprint
+    }
+
+    // Compare signed code directories, since CMS signing times can differ.
+    struct Signature: Equatable {
+        let hash: Data
+        let adhoc: Bool
+
+        init(_ url: URL) throws {
+            var code: SecStaticCode?
+            var info: CFDictionary?
+            guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+                  SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+                  let fields = info as? [String: Any],
+                  let digest = fields[kSecCodeInfoUnique as String] as? Data,
+                  let flags = fields[kSecCodeInfoFlags as String] as? UInt32 else { throw Failure.signing }
+            hash = digest
+            adhoc = flags & 0x2 != 0  // CS_ADHOC (mach-o code signing flags)
+        }
+    }
+
+    static func matches(_ url: URL, identity: String) -> Bool {
+        let requirement = "=identifier \"\(id)\" and certificate leaf = H\"\(identity)\""
+        return SystemTool.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, url.path],
+                              timeout: 10)?.status == 0
+    }
+
     // Build and test use only .build/machost. Only this command publishes a bundle.
-    static func publish(to app: URL, running: Bool? = nil, verify: (URL) -> Bool = signed) throws -> Bool {
+    static func publish(to app: URL, identity: String = "-", running: Bool? = nil, verify: (URL) -> Bool = signed) throws -> Bool {
         let fm = FileManager.default
         let parent = app.deletingLastPathComponent()
         try fm.createDirectory(at: parent, withIntermediateDirectories: true)
@@ -33,8 +69,6 @@ enum ViewerInstall {
             }
             try fm.copyItem(atPath: source, toPath: target.path)
         }
-        guard SystemTool.run(["/usr/bin/codesign", "--force", "--sign", "-", temp.path], timeout: 10)?.status == 0,
-              signed(temp) else { throw Failure.signing }
         let exists = fm.fileExists(atPath: app.path)
         if exists {
             let expected = Set(["Contents", "Contents/MacOS", "Contents/Resources", "Contents/_CodeSignature"]
@@ -42,7 +76,17 @@ enum ViewerInstall {
             guard app.resolvingSymlinksInPath().path == app.path, signed(app),
                   try files.allSatisfy({ try fm.attributesOfItem(atPath: app.appending(path: "Contents/" + $0).path)[.type] as? FileAttributeType == .typeRegular }),
                   try Set(fm.subpathsOfDirectory(atPath: app.path)) == expected else { throw Failure.unsafeDestination }
-            if fm.contentsEqual(atPath: temp.path, andPath: app.path) { return false }
+        }
+        let previous = exists ? try Signature(app) : nil
+        if previous?.adhoc == false && (identity == "-" || !matches(app, identity: identity)) {
+            throw Failure.signing
+        }
+        guard SystemTool.run(["/usr/bin/codesign", "--force", "--timestamp=none", "--sign", identity, temp.path],
+                             timeout: 60)?.status == 0, signed(temp),
+              identity == "-" || matches(temp, identity: identity) else { throw Failure.signing }
+        let candidate = try Signature(temp)
+        if exists {
+            if previous == candidate { return false }
             if running ?? !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
                 throw Failure.running
             }
@@ -50,7 +94,8 @@ enum ViewerInstall {
         // Atomic swap leaves the old bundle at the hidden, extensionless path.
         let flags = UInt32(exists ? RENAME_SWAP : RENAME_EXCL)
         guard renamex_np(temp.path, app.path, flags) == 0 else { throw Failure.publish }
-        guard verify(app) else {
+        guard verify(app), (try? Signature(app)) == candidate,
+              identity == "-" || matches(app, identity: identity) else {
             dispose = exists ? renamex_np(temp.path, app.path, flags) == 0 : renamex_np(app.path, temp.path, flags) == 0
             if !dispose { print("请检查安装状态，保留暂存目录", temp.path) }
             throw Failure.verify

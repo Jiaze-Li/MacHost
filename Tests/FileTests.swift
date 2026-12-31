@@ -223,10 +223,23 @@ func testViewerInstall() throws {
     let home = fm.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
     defer { try? fm.removeItem(at: home) }
     let app = home.appending(path: "MacHost.app")
+    let config = home.appending(path: "signer")
+    expect(try! ViewerInstall.identity(at: config) == "-", "未配置证书时兼容临时签名")
+    try fm.createDirectory(at: home, withIntermediateDirectories: true)
+    try Data("invalid".utf8).write(to: config)
+    do { _ = try ViewerInstall.identity(at: config); fatalError("配置损坏不能静默降级") }
+    catch ViewerInstall.Failure.signing {}
+    let fingerprint = String(repeating: "0", count: 40)
+    try Data((fingerprint + "\n").utf8).write(to: config)
+    expect(try! ViewerInstall.identity(at: config) == fingerprint, "读取完整证书指纹")
+    try fm.removeItem(at: config)
     func install(_ running: Bool = false) throws -> Bool {
         try ViewerInstall.publish(to: app, running: running)
     }
     let first = try install()
+    expect(try! ViewerInstall.Signature(app).adhoc, "识别旧版临时签名")
+    do { _ = try ViewerInstall.publish(to: app, identity: fingerprint, running: false); fatalError("找不到签名不能覆盖") }
+    catch ViewerInstall.Failure.signing {}
     let again = try install(true)
     expect(first && !again, "首次安装后相同版本无需替换")
     let info = app.appending(path: "Contents/Info.plist")
@@ -240,6 +253,22 @@ func testViewerInstall() throws {
     expect(try! Data(contentsOf: info) == old, "复核失败恢复旧版")
     expect(try! install(), "更新旧版")
     expect(try! fm.contentsOfDirectory(atPath: home.path) == ["MacHost.app"], "只留一个应用")
+    if let signer = ProcessInfo.processInfo.environment["MACHOST_TEST_SIGNER"] {
+        try Data(signer.utf8).write(to: config)
+        let identity = try ViewerInstall.identity(at: config)
+        func migrate() throws -> Bool {
+            try ViewerInstall.publish(to: app, identity: identity, running: false)
+        }
+        expect(try! migrate(), "从临时签名迁移")
+        expect(try! !ViewerInstall.Signature(app).adhoc, "证书签名")
+        do { _ = try install(); fatalError("不可降回临时签名") }
+        catch ViewerInstall.Failure.signing {}
+        try old.write(to: info)
+        expect(SystemTool.run(["/usr/bin/codesign", "--force", "--sign", identity, app.path],
+                              timeout: 10)?.status == 0, "同证书签署不同版本")
+        expect(try! migrate(), "沿用证书更新")
+        expect(try! !migrate(), "证书签名相同版本不重复安装")
+    }
     let extra = app.appending(path: "notes")
     try Data("keep".utf8).write(to: extra)
     do { _ = try install(); fatalError("不应覆盖陌生内容") }

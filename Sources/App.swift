@@ -38,7 +38,9 @@ enum Main {
             let home = FileManager.default.homeDirectoryForCurrentUser
             do {
                 let app = home.appending(path: "Applications/MacHost.app")
-                let changed = try ViewerInstall.publish(to: app)
+                let config = home.appending(path: "Library/Application Support/MacHost/viewer-signing.sha1")
+                let identity = try ViewerInstall.identity(at: config)
+                let changed = try ViewerInstall.publish(to: app, identity: identity)
                 print(changed ? "已安装" : "版本一致，无需更新", app.path)
             } catch {
                 print("安装失败", error)
