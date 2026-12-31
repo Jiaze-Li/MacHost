@@ -101,70 +101,16 @@ struct SpacePoint: Identifiable {
     let gb: Double
     let segment: Int
 
-    static func recent(_ csv: String, now: Date) -> [SpacePoint] {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    static func sample(history: MinuteHistory = .system, now: Date = Date()) -> [SpacePoint] {
         var points = [SpacePoint]()
         var segment = 0
-        for row in csv.split(whereSeparator: \.isNewline).suffix(96) {
-            let fields = row.split(separator: ",", omittingEmptySubsequences: false)
-            guard fields.count == 3, let date = format.date(from: String(fields[0])),
-                  date <= now, now.timeIntervalSince(date) <= 86400,
-                  let gb = Double(fields[1]), gb.isFinite, gb >= 0, gb < 1e10 else { continue }
-            if let last = points.last {
-                guard date > last.id else { continue }
-                if date.timeIntervalSince(last.id) > 2700 { segment += 1 }
-            }
-            points.append(SpacePoint(id: date, gb: gb, segment: segment))
-        }
-        return points
-    }
-
-    static func sample(history: MinuteHistory = .system, legacy: String? = nil, now: Date = Date()) -> [SpacePoint] {
-        let minutes = history.recent(at: now)
-        let old = recent(legacy ?? Host.historyTail(bytes: 8192) ?? "", now: now)
-        guard let first = minutes.first else { return old }
-        var points = old.filter { $0.id < first.date }
-        var segment = (points.last?.segment ?? -1) + 1
-        for minute in minutes {
+        for minute in history.recent(at: now) {
             if let last = points.last {
                 guard minute.date > last.id else { continue }
-                if last.id >= first.date && minute.date.timeIntervalSince(last.id) > 120 { segment += 1 }
+                if minute.date.timeIntervalSince(last.id) > 120 { segment += 1 }
             }
             points.append(SpacePoint(id: minute.date, gb: Double(minute.bytes) / 1e9, segment: segment))
         }
         return points
-    }
-}
-
-struct SpaceComparison {
-    let complete: Bool
-    let description: String
-
-    init(legacy: [SpacePoint], minutes: [MinuteHistory.Point], now: Date) {
-        var outliers = 0
-        let matches = legacy.compactMap { point -> Double? in
-            let nearby = minutes.filter { abs($0.date.timeIntervalSince(point.id)) <= 60 }
-            guard let low = nearby.map(\.bytes).min(), let high = nearby.map(\.bytes).max(),
-                  let nearest = nearby.min(by: {
-                abs($0.date.timeIntervalSince(point.id)) < abs($1.date.timeIntervalSince(point.id))
-            }) else { return nil }
-            // diskwatch rounds to one decimal GB. Flag differences beyond
-            // the neighboring minute range and half the rounding unit.
-            if point.gb < Double(low) / 1e9 - 0.05 || point.gb > Double(high) / 1e9 + 0.05 {
-                outliers += 1
-            }
-            return abs(Double(nearest.bytes) / 1e9 - point.gb)
-        }
-        let fullDay = minutes.count >= 1440 && (minutes.first?.date ?? now) <= now.addingTimeInterval(-86340)
-            && (minutes.last?.date ?? .distantPast) >= now.addingTimeInterval(-120)
-        let continuous = zip(minutes, minutes.dropFirst()).allSatisfy {
-            Int($1.date.timeIntervalSince1970 / 60) - Int($0.date.timeIntervalSince1970 / 60) == 1
-        }
-        complete = fullDay && continuous && legacy.count >= 47 && matches.count == legacy.count && outliers == 0
-        let delta = matches.max().map { String(format: "%.3f GB", $0) } ?? "无"
-        description = "Guardian 分钟点 \(minutes.count) · diskwatch 配对 \(matches.count)/\(legacy.count) · 待核查 \(outliers) · 最大绝对差 \(delta) · " +
-            (complete ? "覆盖完整，请核对差值" : "对照未完成")
     }
 }

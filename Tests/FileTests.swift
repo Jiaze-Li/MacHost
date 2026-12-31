@@ -31,19 +31,30 @@ import SwiftUI
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
     func picker(in view: NSView) -> NSSegmentedControl? {
-        if let control = view as? NSSegmentedControl, control.segmentCount == 3 { return control }
+        if let control = view as? NSSegmentedControl, control.segmentCount == 4 { return control }
         for child in view.subviews {
             if let control = picker(in: child) { return control }
         }
         return nil
     }
-    guard let navigation = picker(in: host) else { fatalError("缺少包含资源管理的三段导航") }
+    guard let navigation = picker(in: host) else { fatalError("缺少包含资源管理的四段导航") }
     expect(model.showingFiles && navigation.selectedSegment == 0, "默认打开文件保护")
-    for index in [1, 2, 0] {
+    for index in [1, 2, 3, 0] {
         navigation.selectedSegment = index
         expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
-        expect(model.section == [.files, .overview, .resources][index], "页面选择与资源管理切换")
+        expect(model.section == [.files, .overview, .local, .resources][index], "页面选择与资源管理切换")
     }
+    let store = LocalStore(root: home)
+    try fm.createDirectory(at: store.tidy, withIntermediateDirectories: true)
+    expect(try! store.switches().isEmpty, "旧安装默认沿用现有规则")
+    for (key, _) in LocalStore.rules { _ = try store.set(key, false) }
+    expect(try! store.switches().values.filter { !$0 }.count == 9, "开关相互独立并落盘")
+    try Data("null".utf8).write(to: store.settings)
+    expect((try? store.set("sessions", true)) == nil, "损坏的设置不可覆盖")
+    let log = store.tidy.appending(path: "log.jsonl")
+    let record = #"{"time":1,"applied":false,"freed":2,"removed":["sample"],"errors":[]}"#
+    try Data((record + "\n").utf8).write(to: log)
+    expect(try! store.history().first?.applied == false, "历史预览不算已清理")
     let inventory = home.appending(path: "skills.json")
     let skillRoot = home.appending(path: "Skills")
     let skillDir = skillRoot.appending(path: "sample")

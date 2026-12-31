@@ -133,7 +133,7 @@ func expect(_ ok: Bool, _ message: String) {
             for offset in [0, 5, 60, 86340] {
                 try! archive.append(sample, at: start.addingTimeInterval(Double(offset)))
             }
-            let points = SpacePoint.sample(history: archive, legacy: "", now: start.addingTimeInterval(86400))
+            let points = SpacePoint.sample(history: archive, now: start.addingTimeInterval(86400))
             expect(points.map(\.gb) == [85,85,85] && points.map(\.segment) == [0,0,1],
                    "每分钟只保存一次 APFS 容量，跨睡眠保留断点")
         }
@@ -223,18 +223,9 @@ func expect(_ ok: Bool, _ message: String) {
                                  objects: 10, swap: 0, pressure: 1)
             for i in 0..<1440 { try! archive.append(sample, at: start.addingTimeInterval(Double(i * 60))) }
             let end = start.addingTimeInterval(86340)
-            let points = SpacePoint.sample(history: archive, legacy: "", now: end)
+            let points = SpacePoint.sample(history: archive, now: end)
             expect(points.count == 1440 && points.first?.id == start && points.last?.id == end,
                    "近 24 小时曲线覆盖 1440 个分钟点")
-            let old = stride(from: 0, to: 1440, by: 30).map { points[$0] }
-            let day = archive.recent(at: end)
-            expect(!SpaceComparison(legacy: old, minutes: [], now: end).complete &&
-                   !SpaceComparison(legacy: old, minutes: Array(day.dropFirst()), now: end).complete &&
-                   SpaceComparison(legacy: old, minutes: day, now: end).complete,
-                   "没有新记录或缺分钟时不得把新旧对照判为完整")
-            let drift = old.map { SpacePoint(id: $0.id, gb: 5, segment: 0) }
-            expect(!SpaceComparison(legacy: drift, minutes: day, now: end).complete,
-                   "覆盖完整但每个配对值都偏离时不能通过")
             expect(Host.diskHistory(history: archive, now: end).contains("Guardian") &&
                    Host.diskHistory(history: archive, now: end.addingTimeInterval(300)).contains("过期"),
                    "历史状态与曲线使用同一来源并标明断采")
@@ -259,16 +250,6 @@ func expect(_ ok: Bool, _ message: String) {
             expect(!missing.verified && missing.detail.contains("不完整") && control.mustStop(at: 100),
                    "资源缺测时解释停止原因，不误报正常")
         }
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let csv = [(-90000, "105"),(-7200, "100"),(-5400, "98"),(-3000, "NaN"),(-300, "80"),(600, "50")]
-            .map { format.string(from: now.addingTimeInterval(Double($0.0))) + "," + $0.1 + ",0" }.joined(separator: "\n")
-        precondition(SpacePoint.recent(csv, now: now).map(\.segment) == [0,0,1])
-
-        precondition(Host.historyText("invalid", now: now).contains("异常"))
-        precondition(Host.historyText("2020-01-01 00:00:00,NaN,1", now: now).contains("异常"))
-        precondition(Host.historyText("2020-01-01 00:00:00,1,1", now: now).contains("超过"))
         do {
             expect(Level.evaluate(20_000_000_000) == .restricted, "20 GB 必须停发")
         }

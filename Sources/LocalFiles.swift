@@ -1,0 +1,222 @@
+import SwiftUI
+
+enum FileScan {
+    static func run(reset: Bool) -> Bool {
+        SystemTool.run(["/usr/bin/nice", "-n", "10", "/usr/bin/python3", "-I", "-B",
+                        "-c", FileScript.code, reset ? "reset" : "scan"], timeout: 600)?.status == 0
+    }
+}
+
+struct FileReport: Decodable {
+    let time, start: Double
+    let count, threshold, skipped: Int
+    let issues, growth: [String]
+}
+
+struct TidyRun: Decodable {
+    let time: Double
+    let applied: Bool
+    let removed, errors: [String]
+    let kept: [String]?
+    let freed: Int64
+}
+
+struct LocalStore {
+    var root = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
+    var tidy: URL { root.appending(path: "workspace-tidy") }
+    static let rules = [
+        ("sessions", "临时会话 · 48 小时"), ("merged", "已合并工作树 · 24 小时"),
+        ("pushed", "已推送且无 PR · 7 天"), ("tests", "SpinLab 测试残留 · 24 小时"),
+        ("checkouts", "闲置验证检出 · 24 小时"), ("tempBackups", "临时目录备份 · 7 天"),
+        ("backups", "AI 记录的备份 · 7 天"), ("retention", "到期留底 · 30 天"),
+        ("archive", "归档 AI 产出 · 30 天")
+    ]
+
+    func read(_ path: URL, limit: Int, tail: Bool = false) throws -> Data {
+        let fd = open(path.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              tail || info.st_size <= limit else { throw POSIXError(.EINVAL) }
+        if info.st_size > limit { try handle.seek(toOffset: UInt64(info.st_size) - UInt64(limit)) }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else { throw POSIXError(.EFBIG) }
+        if info.st_size > limit {
+            guard let newline = data.firstIndex(of: 10) else { throw POSIXError(.EFBIG) }
+            return Data(data.dropFirst(newline + 1))
+        }
+        return data
+    }
+
+    func report() throws -> FileReport {
+        try JSONDecoder().decode(FileReport.self, from: read(root.appending(path: "MacHost/files.json"), limit: 2 << 20))
+    }
+
+    func history() throws -> [TidyRun] {
+        let data = try read(tidy.appending(path: "log.jsonl"), limit: 2 << 20, tail: true)
+        return try data.split(separator: 10).suffix(30).reversed().map {
+            try JSONDecoder().decode(TidyRun.self, from: $0)
+        }
+    }
+
+    var settings: URL { tidy.appending(path: "rules.json") }
+
+    func switches() throws -> [String: Bool] {
+        let data: Data
+        do { data = try read(settings, limit: 16384) }
+        catch POSIXError.ENOENT { return [:] }
+        let values = try JSONDecoder().decode([String: Bool].self, from: data)
+        guard Set(values.keys).isSubset(of: Self.rules.map(\.0)),
+              data.filter({ $0 == 58 }).count == values.count else { throw POSIXError(.EINVAL) }
+        return values
+    }
+
+    func set(_ key: String, _ enabled: Bool) throws -> [String: Bool] {
+        guard Self.rules.contains(where: { $0.0 == key }) else { throw POSIXError(.EINVAL) }
+        var values = try switches()
+        values[key] = enabled
+        try JSONEncoder().encode(values).write(to: settings, options: .atomic)
+        return values
+    }
+}
+
+struct LocalFilesPage: View {
+    private let store = LocalStore()
+    @State private var report: FileReport?
+    @State private var history: [TidyRun] = []
+    @State private var index = 0
+    @State private var rules: [String: Bool]?
+    @State private var enabled = false
+    @State private var scanning = false
+    @State private var failure = false
+    @State private var confirm = false
+    @State private var expanded = false
+    @Environment(\.scenePhase) private var phase
+
+    private func stamp(_ time: Double) -> String {
+        Date(timeIntervalSince1970: time).formatted(.dateTime.month().day().hour().minute())
+    }
+
+    private func reload() {
+        report = try? store.report()
+        rules = try? store.switches()
+        enabled = FileManager.default.fileExists(atPath: store.tidy.appending(path: "enabled").path)
+        let records = (try? store.history()) ?? []
+        if history.first?.time != records.first?.time || index >= records.count { index = 0 }
+        history = records
+    }
+
+    private func scan(reset: Bool) {
+        scanning = true
+        failure = false
+        Task {
+            let success = await Task.detached(priority: .background) { FileScan.run(reset: reset) }.value
+            failure = !success
+            scanning = false
+            reload()
+        }
+    }
+
+    private func card<Content: View>(_ title: String, _ icon: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(title, systemImage: icon).font(.title3.bold()).foregroundStyle(.primary)
+            content()
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.background, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private func findings(_ rows: [String], _ empty: String) -> some View {
+        if rows.isEmpty {
+            Label(empty, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        } else {
+            ForEach(rows.indices.prefix(3), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
+            if rows.count > 3 {
+                DisclosureGroup("另有 \(rows.count - 3) 项") {
+                    ForEach(rows.indices.dropFirst(3), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    if let r = report {
+                        Text("统计于 \(stamp(r.time))   ·   \(r.count) 个文件").foregroundStyle(.secondary)
+                        if r.skipped > 0 { Text("\(r.skipped) 处未能读取").foregroundStyle(.orange) }
+                        if Date().timeIntervalSince1970 - r.time > 90000 {
+                            Text("统计已过期").foregroundStyle(.orange)
+                        }
+                    } else { Text("暂无可用统计").foregroundStyle(.orange) }
+                    Spacer()
+                    if scanning { ProgressView().controlSize(.small) }
+                    Button(scanning ? "统计中…" : "重新统计") { scan(reset: false) }.disabled(scanning)
+                }
+                if failure { Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(.orange) }
+                card("东西放错了吗", "folder.badge.questionmark") {
+                    if let r = report { findings(r.issues, "已检查的位置符合约定") }
+                    else { Text("等待统计") }
+                }
+                card("最近多了什么", "chart.line.uptrend.xyaxis") {
+                    HStack {
+                        if let r = report {
+                            Text("起点 \(stamp(r.start))   ·   只显示新增至少 \(r.threshold) 个文件的目录").foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("设为新起点") { confirm = true }.disabled(scanning)
+                    }
+                    if let r = report { findings(r.growth, "没有明显增长") }
+                }
+                card("清理了什么", "sparkles") {
+                    HStack {
+                        Text("workspace-tidy   ·   每天 10:30   ·   " + (enabled ? "自动清理开启" : "仅预览")).foregroundStyle(.secondary)
+                        Spacer()
+                        if !history.isEmpty {
+                            Picker("记录", selection: $index) {
+                                ForEach(history.indices, id: \.self) { i in Text(stamp(history[i].time)).tag(i) }
+                            }.labelsHidden().fixedSize()
+                        }
+                    }
+                    if let latest = history.first, history.indices.contains(index) {
+                        if Date().timeIntervalSince1970 - latest.time > 90000 {
+                            Label("最近一天没有运行记录", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
+                        }
+                        let run = history[index]
+                        let changes = run.removed + (run.kept ?? [])
+                        HStack {
+                            Text(run.applied ? "清理及归档 \(changes.count) 项记录" : "预览 · 未执行")
+                            if run.applied { Text(ByteCountFormatter.string(fromByteCount: run.freed, countStyle: .file)) }
+                            if run.errors.isEmpty { Label("无报错", systemImage: "checkmark.circle").foregroundStyle(.green) }
+                        }
+                        ForEach(run.errors.indices, id: \.self) { Text(run.errors[$0]).foregroundStyle(.orange) }
+                        if !changes.isEmpty { findings(changes, "") }
+                    } else { Text("暂无可读的整理记录").foregroundStyle(.secondary) }
+                    Divider()
+                    if let rules {
+                        DisclosureGroup("清理规则   ·   已开 \(LocalStore.rules.filter { rules[$0.0] != false }.count) / \(LocalStore.rules.count)", isExpanded: $expanded) {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                                ForEach(LocalStore.rules, id: \.0) { key, title in
+                                    Toggle(title, isOn: Binding(get: { rules[key] ?? true }, set: { value in
+                                        self.rules = try? store.set(key, value)
+                                    })).toggleStyle(.switch).controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }.padding(.vertical, 8)
+                            Text("更改从下次整理起生效").foregroundStyle(.secondary)
+                        }
+                    } else { Text("规则设置无法读取或保存，请检查后重新打开。").foregroundStyle(.orange) }
+                }
+            }.padding(4)
+        }.task(id: phase) {
+            repeat {
+                reload()
+                do { try await Task.sleep(for: .seconds(60)) } catch { break }
+            } while phase == .active
+        }.alert("重新统计并替换起点？", isPresented: $confirm) {
+            Button("取消", role: .cancel) {}
+            Button("设为新起点") { scan(reset: true) }
+        } message: { Text("以后将和本次统计相比，原起点不再保留。") }
+    }
+}

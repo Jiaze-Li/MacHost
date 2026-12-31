@@ -7,7 +7,7 @@ struct LockedFolder: Identifiable {
 }
 
 @MainActor final class FileProtectionModel: ObservableObject {
-    enum Section { case files, overview, resources }
+    enum Section { case files, overview, resources, local }
     @Published var section = Section.files
     var showingFiles: Bool { section == .files }
     @Published private(set) var folders = [LockedFolder]()
@@ -33,9 +33,10 @@ struct DashboardPicker: View {
         Picker("主窗口页面", selection: $model.section) {
             Text("文件保护").tag(FileProtectionModel.Section.files)
             Text("本机概览").tag(FileProtectionModel.Section.overview)
+            Text("本机文件").tag(FileProtectionModel.Section.local)
             Text("资源管理").tag(FileProtectionModel.Section.resources)
         }
-        .labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(width: 308)
+        .labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(width: 402)
     }
 }
 
