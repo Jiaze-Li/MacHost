@@ -7,7 +7,7 @@ import Foundation
 enum FreezeStoreTests {
     static func main() throws {
         let fm = FileManager.default
-        let base = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let base = URL(fileURLWithPath: Freeze.physical(fm.temporaryDirectory.path)).appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: base, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: base) }
         let folder = open(base.path, O_DIRECTORY | O_RDONLY)
@@ -79,6 +79,20 @@ enum FreezeStoreTests {
         try receive(frame + frame)
         let committed = try Data(contentsOf: last)
         precondition(committed == expected)
+        // Simulate a registered directory whose parent has moved. The other archive must still be visited.
+        let hidden = base.appendingPathComponent("renamed")
+        try fm.createDirectory(at: hidden, withIntermediateDirectories: false)
+        try expected.write(to: hidden.appendingPathComponent("protected"))
+        var key = stat()
+        precondition(lstat(hidden.path, &key) == 0)
+        let moved = FrozenRoot(path: "/offline/absent", uid: getuid(), device: key.st_dev,
+                               inode: key.st_ino, parent: 0)
+        let exclude = try FrozenRoot.guardLegacy([base.path], registered: [moved])
+        var seen: [String] = [], skipped: [String] = []
+        Tree.walk(base.path, excluding: exclude,
+                  visit: { name, _, _ in seen.append((name as NSString).lastPathComponent) },
+                  failed: { name, _ in skipped.append((name as NSString).lastPathComponent) })
+        precondition(skipped == ["renamed"] && seen.contains("source") && !seen.contains("protected"))
         print("冻结提交、旧句柄、重试、冲突、链接和权限检查通过")
     }
 }

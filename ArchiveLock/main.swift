@@ -88,7 +88,7 @@ func install(_ folders: [String]) throws {
         }
         guard !(home + "/").hasPrefix(path + "/") else { throw Failure("不能锁整个个人文件夹：" + path) }
     }
-    try FrozenRoot.guardLegacy(folders)
+    let exclude = try FrozenRoot.guardLegacy(folders)
     try installExecutable()
     try write(JSONEncoder().encode(folders), Folders.installed, 0o644)
     let plist: [String: Any] = [
@@ -97,7 +97,7 @@ func install(_ folders: [String]) throws {
         "ProcessType": "Background", "StandardOutPath": Folders.home + "/lock.log", "StandardErrorPath": Folders.home + "/lock.log"]
     try write(PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), job, 0o644)
     if !FileManager.default.fileExists(atPath: touchID) { try write(Data(touchIDLine.utf8), touchID, 0o444) }
-    print(Lock.run(folders, apply: true, settled: false).summary)
+    print(Lock.run(folders, apply: true, settled: false, excluding: exclude).summary)
     launch("/bin/launchctl", "bootout", "system/" + daemon)
     guard launch("/bin/launchctl", "bootstrap", "system", job) == 0 else { throw Failure("自动任务没有装上") }
 }
@@ -132,8 +132,8 @@ func main(_ input: [String]) throws -> Int32 {
     case "lock":
         try needRoot()
         let folders = try Folders.load(option("--list", &args) ?? Folders.installed)
-        try FrozenRoot.guardLegacy(folders)
-        let report = Lock.run(folders, apply: true, settled: !args.contains("--now"))
+        let exclude = try FrozenRoot.guardLegacy(folders)
+        let report = Lock.run(folders, apply: true, settled: !args.contains("--now"), excluding: exclude)
         print(Date().formatted(.iso8601), report.summary)
         return report.failed.isEmpty ? 0 : 1
     case "unlock" where !args.isEmpty:
@@ -144,8 +144,8 @@ func main(_ input: [String]) throws -> Int32 {
             execv(command[0], &pointers)
             throw Failure.system(command[0])
         }
-        try FrozenRoot.guardLegacy(args)
-        for path in args { try Lock.unlock(path, to: user); print("已解锁", path) }
+        let exclude = try FrozenRoot.guardLegacy(args)
+        for path in args { try Lock.unlock(path, to: user, excluding: exclude); print("已解锁", path) }
     case "install" where !args.isEmpty:
         try needRoot()
         try install(args.map { path in

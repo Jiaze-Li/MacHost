@@ -44,17 +44,18 @@ struct FrozenRoot: Codable {
         }
     }
 
-    /// Fail closed before any old recursive mutation, including when the registered path moved.
-    static func guardLegacy(_ paths: [String]) throws {
-        let roots = try load()
-        guard !roots.isEmpty else { return }
-        for root in roots { try root.withFolder { _ in } }
-        let resolved = try paths.map { path -> String in
-            guard let real = realpath(path, nil) else { throw Failure.system(path) }
+    /// Check configured overlaps, then stop recursive walkers by inode even if a parent moved.
+    /// Never require unrelated frozen directories to be online for the old daily task.
+    static func guardLegacy(_ paths: [String], registered: [Self]? = nil) throws -> (stat) -> Bool {
+        let roots = try registered ?? load()
+        guard !roots.isEmpty else { return { _ in false } }
+        let resolved = paths.map { path -> String in
+            guard let real = realpath(path, nil) else { return path }
             defer { free(real) }
             return String(cString: real)
         }
         try disjoint(resolved, roots.map(\.path))
+        return { info in roots.contains { $0.device == info.st_dev && $0.inode == info.st_ino } }
     }
 
     func withFolder<T>(_ body: (Int32) throws -> T) throws -> T {

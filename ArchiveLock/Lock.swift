@@ -20,12 +20,13 @@ struct Failure: Error, CustomStringConvertible {
 /// Every item is reached through open descriptors and links are never followed, so a program that swaps
 /// a folder for a link while root is working cannot steer root to another place.
 enum Tree {
-    static func walk(_ root: String, visit: (String, Int32, stat) -> Void, failed: (String, String) -> Void) {
+    static func walk(_ root: String, excluding: (stat) -> Bool = { _ in false }, visit: (String, Int32, stat) -> Void, failed: (String, String) -> Void) {
         func enter(_ path: String, _ fd: Int32, _ device: dev_t?) {
             defer { close(fd) }
             var info = stat()
             guard fstat(fd, &info) == 0 else { return failed(path, String(cString: strerror(errno))) }
             guard device == nil || device == info.st_dev else { return failed(path, "在另一个盘上") }
+            guard !excluding(info) else { return failed(path, "独立冻结目录") }
             visit(path, fd, info)
             guard info.st_mode & S_IFMT == S_IFDIR else { return }
             guard let folder = fdopendir(openat(fd, ".", O_RDONLY | O_CLOEXEC)) else {
@@ -105,7 +106,7 @@ enum Lock {
     }
 
     /// Without `apply` this only looks. `settled` skips whatever changed within the last hour.
-    static func run(_ roots: [String], apply: Bool = false, settled: Bool = true) -> Report {
+    static func run(_ roots: [String], apply: Bool = false, settled: Bool = true, excluding: (stat) -> Bool = { _ in false }) -> Report {
         // Looking at a file that is only in the cloud must not download it.
         let policy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
         setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
@@ -113,7 +114,7 @@ enum Lock {
         var report = Report()
         let recent = time(nil) - 3600
         for root in roots {
-            Tree.walk(root, visit: { path, fd, info in
+            Tree.walk(root, excluding: excluding, visit: { path, fd, info in
                 let folder = info.st_mode & S_IFMT == S_IFDIR
                 if isLocked(fd, info) {
                     report.locked += 1
@@ -135,13 +136,15 @@ enum Lock {
     }
 
     /// Gives one file, or one folder with everything in it, back to the user.
-    static func unlock(_ path: String, to user: uid_t, leaving rule: String? = openRule) throws {
+    static func unlock(_ path: String, to user: uid_t, leaving rule: String? = openRule, excluding: (stat) -> Bool = { _ in false }) throws {
         guard user != 0, let account = getpwuid(user) else { throw Failure("请用普通账户通过 sudo 运行") }
         guard let real = realpath(path, nil).map({ String(cString: $0) }) else { throw Failure.system(path) }
         var place = real, inside = false
         while place != "/" && !inside {
             let fd = open(place, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
             guard fd >= 0 else { throw Failure.system(place) }
+            var entry = stat()
+            guard fstat(fd, &entry) == 0, !excluding(entry) else { close(fd); throw Failure("不能解锁冻结目录") }
             inside = Self.rule(fd) == folderRule
             close(fd)
             place = (place as NSString).deletingLastPathComponent
@@ -159,7 +162,7 @@ enum Lock {
         let fd = open(real, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0, fstat(fd, &info) == 0 else { throw Failure.system(real) }
         if info.st_mode & S_IFMT == S_IFDIR {
-            Tree.walk(real, visit: release, failed: { problems.append($0 + "：" + $1) })
+            Tree.walk(real, excluding: excluding, visit: release, failed: { problems.append($0 + "：" + $1) })
         } else {
             release(real, fd, info)
         }

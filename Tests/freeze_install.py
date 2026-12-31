@@ -112,6 +112,16 @@ run(tool, 'verify', frozen, ok=False)
 freeze(frozen, snap, ok=False)
 run(tool, 'verify', moved / frozen.name, ok=False)
 assert not list(frozen.iterdir())
+# A moved root must not stop the old daily task or expose its contents to that task.
+new = archive / 'new'
+new.write_bytes(b'pending')
+run('sudo', tool, 'lock', '--now')
+assert new.stat().st_uid == 0
+custom = base / 'custom.json'
+custom.write_text(json.dumps([str(moved / frozen.name)]))
+run('sudo', tool, 'lock', '--now', '--list', custom, ok=False)
+run('sudo', tool, 'unlock', moved / frozen.name, ok=False)
+assert not os.access(moved / frozen.name, os.W_OK)
 assert (moved / frozen.name / file.name).read_bytes() == b'bytes'
 run(tool, 'verify', second)
 freeze(second, *[item(source, 'entry-%05d' % i) for i in range(10000)], snap)
