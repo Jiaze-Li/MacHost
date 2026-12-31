@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := .build/BatchScript.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := Sources/ViewerInstall.swift .build/BatchScript.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -11,15 +11,15 @@ build: $(BIN)
 
 # Compile a plain executable for tests, CLI and Tart. Never follow a legacy
 # .build/machost symlink into an app bundle when rebuilding.
-$(BIN): $(CORE) $(VIEW) Sources/App.swift Makefile
+$(BIN): $(CORE) $(VIEW) Sources/App.swift Sources/Info.plist Sources/MacHost.icns Makefile
 	mkdir -p .build
 	@set -eu; tmp=$$(mktemp .build/viewer.XXXXXXXX); trap 'rm "$$tmp"' EXIT; \
 	    $(SWIFTC) -parse-as-library $(CORE) $(VIEW) Sources/App.swift -o "$$tmp"; \
 	    /usr/bin/codesign --verify --strict "$$tmp"; \
 	    mv -fh "$$tmp" "$@"; trap - EXIT
 
-install: build
-	/usr/bin/python3 -IB Scripts/install.py
+install: $(BIN)
+	$(BIN) install-viewer
 
 # Explicit user action only. Never update a development checkout or run at login.
 sync:
@@ -27,7 +27,7 @@ sync:
 	$(TIMEOUT) 60 git fetch origin main
 	git merge --ff-only FETCH_HEAD
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse FETCH_HEAD)" || { echo "本地有未推送提交，停止安装"; exit 1; }
-	$(MAKE) -B test
+	$(MAKE) test
 	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse FETCH_HEAD)" && test "$$(git branch --show-current)" = main && test -z "$$(git status --porcelain || echo failed)"
 	$(MAKE) install
 
@@ -36,16 +36,15 @@ sync:
 	mkdir -p .build
 	/usr/bin/python3 -I -B -c 'import pathlib; print("enum BatchScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/spinlab.py").read_text() + "\n\"\"\"# }")' > $@
 
-test: .build/tests build isolation .build/vm-guardian service
-	$(TIMEOUT) 40 /usr/bin/python3 -IB Tests/test_install.py
+test: .build/tests $(BIN) isolation .build/vm-guardian service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
-	$(TIMEOUT) 10 .build/tests
+	$(TIMEOUT) 30 .build/tests
 	$(TIMEOUT) 20 sh Tests/cli.sh
-.build/tests: $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift Makefile
+.build/tests: $(BIN) $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift Makefile
 	mkdir -p .build
 	$(SWIFTC) -parse-as-library $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift -o $@
 

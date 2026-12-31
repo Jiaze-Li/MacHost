@@ -6,6 +6,18 @@ enum Main {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "install-viewer" where args.count == 1 && getuid() != 0:
+            guard Bundle.main.executableURL?.standardizedFileURL.path ==
+                    URL(fileURLWithPath: ".build/machost").standardizedFileURL.path else { exit(64) }
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            do {
+                let app = home.appending(path: "Applications/MacHost.app")
+                let changed = try ViewerInstall.publish(to: app)
+                print(changed ? "已安装" : "版本一致，无需更新", app.path)
+            } catch {
+                print("安装失败", error)
+                exit(1)
+            }
         case "run" where args.count >= 6 && args[1] == "light" && args[4] == "--":
             guard let mb = Int64(args[2]), (1...(Int64.max / 1_000_000)).contains(mb),
                   let duration = Int(args[3]), (1...3600).contains(duration),

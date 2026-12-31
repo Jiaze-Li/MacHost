@@ -9,6 +9,7 @@ func expect(_ ok: Bool, _ message: String) {
 
 @main enum Tests {
     static func main() async {
+        try! testViewerInstall()
         try! await testFileProtection()
         do {
             let six = ["0:16000", "1:15400", "2:15500", "3:15200", "4:15300", "5:15000"]
