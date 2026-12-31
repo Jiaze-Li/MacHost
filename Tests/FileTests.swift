@@ -83,3 +83,32 @@ import SwiftUI
     try Data("changed".utf8).write(to: archive.appendingPathComponent("file"))
     expect(ArchiveCheck.run(source, archive).contains("读取失败或副本不符"), "内容不一致")
 }
+
+func testViewerInstall() throws {
+    let fm = FileManager.default
+    let home = fm.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: home) }
+    let app = home.appending(path: "MacHost.app")
+    func install(_ running: Bool = false) throws -> Bool {
+        try ViewerInstall.publish(to: app, running: running)
+    }
+    let first = try install()
+    let again = try install(true)
+    expect(first && !again, "首次安装后相同版本无需替换")
+    let info = app.appending(path: "Contents/Info.plist")
+    try (Data(contentsOf: info) + Data("\n".utf8)).write(to: info)
+    expect(SystemTool.run(["/usr/bin/codesign", "--force", "--sign", "-", app.path], timeout: 10)?.status == 0, "合成旧版签名")
+    let old = try Data(contentsOf: info)
+    do { _ = try install(true); fatalError("不应替换运行中的应用") }
+    catch ViewerInstall.Failure.running {}
+    do { _ = try ViewerInstall.publish(to: app, running: false, verify: { _ in false }); fatalError("复核失败") }
+    catch ViewerInstall.Failure.verify {}
+    expect(try! Data(contentsOf: info) == old, "复核失败恢复旧版")
+    expect(try! install(), "更新旧版")
+    expect(try! fm.contentsOfDirectory(atPath: home.path) == ["MacHost.app"], "只留一个应用")
+    let extra = app.appending(path: "notes")
+    try Data("keep".utf8).write(to: extra)
+    do { _ = try install(); fatalError("不应覆盖陌生内容") }
+    catch ViewerInstall.Failure.unsafeDestination {}
+    expect(fm.fileExists(atPath: extra.path), "保留额外文件")
+}
