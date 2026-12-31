@@ -3,6 +3,7 @@ import Foundation
 
 let usage = """
 sudo archive-lock install-freeze     安装或更新冻结服务和归档锁程序
+sudo archive-lock recover-freeze     从可信的完整登记副本恢复（标准输入）
 sudo archive-lock register-freeze 新目录  独立登记只追加目录
 archive-lock freeze 目录             依次封存标准输入 JSON 数组中的文件
 archive-lock verify 目录             核对已登记的目录身份和权限
@@ -50,7 +51,7 @@ func installExecutable() throws {
     try write(program, tool, 0o755)
 }
 
-func registerFrozen(_ path: String) throws {
+func registerFrozen(_ path: String?) throws {
     try needRoot()
     guard user != 0 else { throw Failure("请用普通账户通过 sudo 运行") }
     guard FileManager.default.fileExists(atPath: FrozenRoot.job) else { throw Failure("请先安装冻结服务") }
@@ -60,21 +61,33 @@ func registerFrozen(_ path: String) throws {
     var info = stat()
     guard fstat(home, &info) == 0, info.st_uid == 0, info.st_mode == S_IFDIR | 0o755, Lock.noACL(home),
           flock(home, LOCK_EX | LOCK_NB) == 0 else { throw FrozenRoot.mismatch }
-    var roots = try FrozenRoot.load()
-    if let existing = roots.first(where: { $0.path == path }) {
-        guard existing.uid == user else { throw FrozenRoot.mismatch }
-        try existing.verify()
-    } else {
-        let archived = FileManager.default.fileExists(atPath: Folders.installed) ? try Folders.load() : []
+    var roots = try FrozenRoot.load(recovering: path == nil)
+    let archived = FileManager.default.fileExists(atPath: Folders.installed) ? try Folders.load() : []
+    if let path {
+        if let existing = roots.first(where: { $0.path == path }) {
+            guard existing.uid == user else { throw FrozenRoot.mismatch }
+            try existing.verify()
+            return
+        }
         try FrozenRoot.disjoint([path], roots.map(\.path) + archived + [Folders.home])
         roots.append(try FrozenRoot.create(path, uid: user))
-        try write(JSONEncoder().encode(roots), Freeze.registry, 0o644)
+    } else {
+        let restored = try JSONDecoder().decode([FrozenRoot].self, from: Freeze.request())
+        try FrozenRoot.validateRecovery(restored, preserving: roots)
+        try FrozenRoot.disjoint(restored.map(\.path), archived + [Folders.home])
+        roots = restored
     }
+    try write(JSONEncoder().encode(roots), Freeze.registry, 0o644)
+    guard try FrozenRoot.load() == roots else { throw FrozenRoot.mismatch }
 }
 
 func installFreezeService() throws {
     try needRoot()
+    let first = !FileManager.default.fileExists(atPath: FrozenRoot.job)
     try installExecutable()
+    if first && !FileManager.default.fileExists(atPath: Freeze.registry) {
+        try write(Data("[]".utf8), Freeze.registry, 0o644)
+    }
     let plist: [String: Any] = [
         "Label": FrozenRoot.label, "ProgramArguments": [tool, "freeze-service"], "KeepAlive": true,
         "ProcessType": "Background", "StandardErrorPath": Folders.home + "/freeze.log"]
@@ -123,6 +136,8 @@ func main(_ input: [String]) throws -> Int32 {
     switch input.first {
     case "install-freeze" where args.isEmpty:
         try installFreezeService()
+    case "recover-freeze" where args.isEmpty:
+        try Lock.withLocalFiles { try registerFrozen(nil) }
     case "register-freeze" where args.count == 1:
         try Lock.withLocalFiles { try registerFrozen(Freeze.physical(args[0])) }
     case "freeze-service" where args.isEmpty:

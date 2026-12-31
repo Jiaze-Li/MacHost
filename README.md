@@ -136,6 +136,8 @@ sudo /Library/ArchiveLock/archive-lock register-freeze "/absolute/parent/new-vau
 - 根目录只有系统可写，固定根及父目录身份，拒绝普通用户直接增删改名。登记保存在 /Library/ArchiveLock/frozen.json。普通归档 lock、unlock、install 不应覆盖此目录。安装冻结服务后禁止批量 uninstall。需要暂停接收时，经管理员确认执行 sudo launchctl bootout system/local.archive-freeze，文件和登记保留。下次开机会再启动。
 - 同一用户下的任何程序都能提交新内容。业务程序仍要检查来源、版本、关联和恢复能力。上层目录被移动会导致校验失败，不能防止上层目录本身被移动。机器管理员、云端和其他设备的操作不在权限保证内。网盘须另行验证下载、同步和异机取回。
 
+每次新增登记后，由管理员另行保留可信的完整 /Library/ArchiveLock/frozen.json 副本，包含路径、登记账户、卷设备号、目录与父目录的 inode。登记只有这一份生效。丢失、损坏或回滚时，普通提交和重新登记不能凭目录名重新认领。核对可信副本覆盖全部登记、账户及路径后，可执行 `sudo /Library/ArchiveLock/archive-lock recover-freeze < verified-frozen.json`。工具只读取管理员提供的登记，复核全部原目录的物理路径、身份、锁和本地文件，不修改目录，不允许遗漏仍可读的登记。无法核实原身份或没有可信副本时停止。请勿使用服务调用方生成或来源不明的文件。恢复后对每个目录执行 verify，另由业务端校验版本和内容。
+
 ### 不能保证的事
 
 - **移动整个文件夹进来**：文件夹本身立刻不能删和改名，但里面的文件要到自动处理后才受保护。同一个盘上的移动不会继承 ACL。复制进来没有这个空档。

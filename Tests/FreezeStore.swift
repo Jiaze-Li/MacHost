@@ -93,6 +93,16 @@ enum FreezeStoreTests {
         precondition(lstat(hidden.path, &key) == 0)
         let moved = FrozenRoot(path: "/offline/absent", uid: getuid(), device: key.st_dev,
                                inode: key.st_ino, parent: 0)
+        // A matching spelling or foreign uid cannot enroll ordinary files through recovery.
+        refused { try FrozenRoot.validateRecovery([], preserving: [moved]) }
+        refused { try FrozenRoot.validateRecovery([moved, moved], preserving: []) }
+        refused { try FrozenRoot.validateRecovery([moved], preserving: []) }
+        refused { try FrozenRoot.validateRecovery([moved], preserving: [
+            FrozenRoot(path: base.path, uid: getuid(), device: key.st_dev, inode: key.st_ino, parent: 0)
+        ]) }
+        try FrozenRoot.disjoint(["/vault/A"], ["/vault/a"], sensitive: true)
+        refused { try FrozenRoot.disjoint(["/vault/A"], ["/vault/a"], sensitive: false) }
+        refused { try FrozenRoot.disjoint(["/tmp/dir"], ["/private/tmp/dir/file"], sensitive: true) }
         let exclude = try FrozenRoot.guardLegacy([base.path], registered: [moved])
         var seen: [String] = [], skipped: [String] = []
         Tree.walk(base.path, excluding: exclude,

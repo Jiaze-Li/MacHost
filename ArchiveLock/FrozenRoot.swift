@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 /// Persistent enrollment binds a fresh directory and its parent to a single ordinary caller.
-struct FrozenRoot: Codable {
+struct FrozenRoot: Codable, Equatable {
     let path: String
     let uid: uid_t
     let device: dev_t
@@ -12,20 +12,34 @@ struct FrozenRoot: Codable {
     static let mismatch = Failure("冻结目录身份或权限不符")
     static let unregistered = Failure("未登记此冻结目录")
 
-    static func load() throws -> [Self] {
+    static func load(recovering: Bool = false) throws -> [Self] {
         var info = stat()
         if lstat(Freeze.registry, &info) != 0 {
-            if errno == ENOENT { return [] }
-            throw Failure.system(Freeze.registry)
+            if errno == ENOENT && (recovering || !FileManager.default.fileExists(atPath: job)) { return [] }
+            throw Failure("缺少冻结登记，请用可信登记副本恢复")
         }
         let fd = open(Freeze.registry, O_RDONLY | O_NONBLOCK | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw mismatch }
         defer { close(fd) }
         guard fstat(fd, &info) == 0, info.st_mode == S_IFREG | 0o644, info.st_uid == 0,
-              info.st_nlink == 1, Lock.noACL(fd),
-              let bytes = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd()
+              info.st_nlink == 1, Lock.noACL(fd) else { throw mismatch }
+        let bytes = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data()
+        do { return try JSONDecoder().decode([Self].self, from: bytes) }
+        catch { if recovering { return [] }; throw error }
+    }
+
+    /// Only an explicit administrator recovery may supply the original root identities.
+    static func validateRecovery(_ roots: [Self], preserving current: [Self]) throws {
+        guard !roots.isEmpty, current.allSatisfy(roots.contains),
+              Set(roots.map(\.path)).count == roots.count, Set(roots.map(\.inode)).count == roots.count
         else { throw mismatch }
-        return try JSONDecoder().decode([Self].self, from: bytes)
+        for root in roots {
+            guard root.uid != 0, root.path.hasPrefix("/"), !root.path.utf8.contains(0),
+                  let real = realpath(root.path, nil) else { throw mismatch }
+            defer { free(real) }
+            guard String(cString: real) == root.path else { throw mismatch }
+            try root.verify()
+        }
     }
 
     static func find(_ path: String, caller: uid_t) throws -> Self {
@@ -34,11 +48,26 @@ struct FrozenRoot: Codable {
         return root
     }
 
-    static func disjoint(_ paths: [String], _ roots: [String]) throws {
-        for path in paths {
-            let p = path.lowercased() + "/"
-            for root in roots {
-                let r = root.lowercased() + "/"
+    static func disjoint(_ paths: [String], _ roots: [String], sensitive: Bool? = nil) throws {
+        // All registered roots are on the service volume. Canonicalize both sides, including
+        // system aliases of unavailable paths. Never fold case on a case-sensitive volume.
+        let caseSensitive = try sensitive ?? URL(fileURLWithPath: Folders.home)
+            .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames ?? false
+        func key(_ path: String) -> String {
+            let physical = Freeze.physical(path)
+            let result: String
+            if let real = realpath(physical, nil) {
+                defer { free(real) }
+                result = String(cString: real)
+            } else {
+                result = physical
+            }
+            let value = caseSensitive ? result : result.lowercased()
+            return value == "/" ? value : value + "/"
+        }
+        let registered = roots.map(key)
+        for p in paths.map(key) {
+            for r in registered {
                 guard !p.hasPrefix(r), !r.hasPrefix(p) else { throw Failure("不能对冻结目录使用普通归档操作") }
             }
         }
@@ -49,12 +78,7 @@ struct FrozenRoot: Codable {
     static func guardLegacy(_ paths: [String], registered: [Self]? = nil) throws -> (stat) -> Bool {
         let roots = try registered ?? load()
         guard !roots.isEmpty else { return { _ in false } }
-        let resolved = paths.map { path -> String in
-            guard let real = realpath(path, nil) else { return path }
-            defer { free(real) }
-            return String(cString: real)
-        }
-        try disjoint(resolved, roots.map(\.path))
+        try disjoint(paths, roots.map(\.path))
         return { info in roots.contains { $0.device == info.st_dev && $0.inode == info.st_ino } }
     }
 

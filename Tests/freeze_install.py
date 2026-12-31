@@ -66,7 +66,25 @@ run(tool, 'status')
 run('sudo', build, 'register-freeze', archive / 'child', ok=False)
 run('sudo', build, 'register-freeze', parent, ok=False)
 register(frozen)
+registry = tool.parent / 'frozen.json'
+first = registry.read_bytes()
 register(second)
+both = json.loads(registry.read_bytes())
+# The administrator can regenerate the public list without adopting an arbitrary existing directory.
+for stale in (first, b'not-json', None):
+    if stale is None:
+        run('sudo', 'rm', registry)
+    else:
+        run('sudo', 'tee', registry, data=stale)
+    run(tool, 'verify', second, ok=False)
+    run('sudo', tool, 'register-freeze', second, ok=False)
+    run('sudo', tool, 'recover-freeze', data=json.dumps([both[0], {**both[1], 'inode': 1}]).encode(), ok=False)
+    run('sudo', tool, 'recover-freeze', data=json.dumps(both).encode())
+    assert json.loads(registry.read_bytes()) == both
+    run('sudo', tool, 'recover-freeze', data=first, ok=False)
+    run(tool, 'verify', frozen)
+    run(tool, 'verify', second)
+run('sudo', tool, 'register-freeze', parent, ok=False)
 assert (tool.parent / 'folders.json').read_bytes() == previous
 assert tool.stat().st_ino == installed
 run(tool, 'verify', frozen)

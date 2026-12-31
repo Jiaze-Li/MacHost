@@ -53,13 +53,17 @@ enum Freeze {
         return info
     }
 
-    static func submit(_ path: String) throws {
+    static func request() throws -> Data {
         var data = Data()
         while data.count <= limit, let chunk = try FileHandle.standardInput.read(upToCount: 65536), !chunk.isEmpty {
             data.append(chunk)
         }
-        guard getuid() != 0,
-              data.count <= limit, let input = try? JSONDecoder().decode([Input].self, from: data)
+        guard !data.isEmpty, data.count <= limit else { throw invalid }
+        return data
+    }
+
+    static func submit(_ path: String) throws {
+        guard getuid() != 0, let input = try? JSONDecoder().decode([Input].self, from: request())
         else { throw invalid }
         let stats = try input.map { try source($0.source) }
         let batch = Batch(path: path, items: zip(input, stats).map {
