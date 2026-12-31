@@ -18,7 +18,11 @@ struct RetirePlan: Decodable {
     let records: Records?
     let state: String?
     let notes, new: [String]?
-    var clean: Bool { bodies.isEmpty && references.isEmpty }
+    var clean: Bool { listed && bodies.isEmpty && references.isEmpty && plugins.isEmpty }
+    var summary: String {
+        guard clean else { return "本体 \(bodies.count + plugins.count) · 引用 \(references.count)" }
+        return unreadable.isEmpty ? "已退役" : "能查到的都是 0，有 \(unreadable.count) 处没查到"
+    }
 }
 
 @MainActor final class RetireModel: ObservableObject {
@@ -92,8 +96,7 @@ struct RetireSheet: View {
                 Spacer()
                 if model.working { ProgressView().controlSize(.small) }
                 if let plan = model.plan {
-                    Text(plan.clean && plan.listed ? "已退役" : "本体 \(plan.bodies.count) · 引用 \(plan.references.count)")
-                        .foregroundStyle(plan.clean && plan.listed ? .green : .orange).monospacedDigit()
+                    Text(plan.summary).foregroundStyle(plan.clean && plan.unreadable.isEmpty ? .green : .orange).monospacedDigit()
                 }
             }
             if !model.warning.isEmpty { Text(model.warning).foregroundStyle(.red) }

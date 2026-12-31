@@ -242,7 +242,7 @@ struct ResourcePage: View {
                         Text("退役名单").foregroundStyle(.secondary)
                         ForEach(retired.keys.sorted(), id: \.self) { name in
                             let left = retired[name]!
-                            Button(name + (left.bodies + left.references == 0 ? " 已退役" : " 又出现 \(left.bodies + left.references) 处")) {
+                            Button(name + (left.bodies + left.references == 0 ? (report.unreadable?.isEmpty == false ? " 0 处，未查全" : " 已退役") : " 又出现 \(left.bodies + left.references) 处")) {
                                 model.retire(name)
                             }.foregroundStyle(left.bodies + left.references == 0 ? Color.secondary : Color.red)
                         }

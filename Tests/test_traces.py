@@ -262,6 +262,37 @@ class Retirement(unittest.TestCase):
         self.finish()
         self.assertIn('handoff', json.loads(self.policy.read_text())['roots'])
 
+    def test_a_command_inside_compact_settings_is_rewritten(self):
+        hooks = self.write('.claude/settings.json', '{"hooks":[{"command":"claude -p /handoff"},{"command":"ls"}],'
+                                                    '"allow":["Skill(handoff)","Read"]}')
+        plan = self.trace()
+        rows = {r['text']: r['auto'] for r in plan['references'] if r['path'] == str(hooks)}
+        self.assertEqual(rows, {'移除 Skill(handoff)': True, 'claude -p /handoff': False})
+        confirm = self.base / 'confirm.json'
+        edits = {'For code, invoke `handoff` first.': '', 'Use /handoff for every change.': '',
+                 'claude -p /handoff': 'claude -p check'}
+        confirm.write_text(json.dumps(dict(bodies=[b['path'] for b in plan['bodies']], references=[
+            dict(path=r['path'], text=r['text'], new=edits.get(r['text'])) for r in plan['references']])))
+        self.run_script('--retire', 'handoff', '--confirm', confirm)
+        self.assertEqual(json.loads(hooks.read_text()),
+                         {'hooks': [{'command': 'claude -p check'}, {'command': 'ls'}], 'allow': ['Read']})
+
+    def test_an_installed_plugin_copy_is_not_called_retired(self):
+        self.write('.codex/plugins/marketplaces/shop/skills/handoff/SKILL.md', 'only a catalog')
+        self.assertEqual(self.finish()['state'], 'retired')
+        self.write('.codex/plugins/cache/market/tools/1/skills/handoff/SKILL.md', 'vendor')
+        report = self.run_script('--retire', 'handoff')
+        self.assertEqual(report['state'], 'waiting')
+        self.assertIn('retired entry handoff 插件 market/tools', self.run_script('--catalog', '--traces')['alerts'])
+
+    def test_zero_is_not_retired_while_something_could_not_be_read(self):
+        folder = self.home / 'private'
+        folder.mkdir()
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        report = self.finish()
+        self.assertEqual((report['state'], report['bodies'], report['references']), ('unchecked', [], []))
+
     def test_unreadable_folder_is_reported(self):
         folder = self.home / 'private'
         folder.mkdir()

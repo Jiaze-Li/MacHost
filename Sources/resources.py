@@ -510,7 +510,6 @@ class Mentions:
 
     def find(self, path, text):
         """Return (line, automatic) calls and other lines with the same word."""
-        calls = []
         if path.suffix == '.json':
             try:
                 data = json.loads(text)
@@ -520,11 +519,34 @@ class Mentions:
                 gone = []
                 data = self.prune(data, gone)
                 data = data['links'] if self.inventory(data) else data
-                calls = [('移除 ' + '、'.join(gone), True)] if gone else []
-                text = json.dumps(data, ensure_ascii=False, indent=2)
+                # Name whole strings, never lines: layout differs between settings files.
+                words = [s for s in dict.fromkeys(self.strings(data)) if self.word.search(s)]
+                calls = [s for s in words if self.call.search(json.dumps(s, ensure_ascii=False))]
+                return ([('移除 ' + '、'.join(gone), True)] if gone else []) + [(s, False) for s in calls], [
+                    s for s in words if s not in calls]
         lines = [line for line in text.splitlines() if self.word.search(line)]
-        calls += [(line, False) for line in lines if self.call.search(line)]
-        return calls, [line for line in lines if not self.call.search(line)]
+        return [(line, False) for line in lines if self.call.search(line)], [
+            line for line in lines if not self.call.search(line)]
+
+    def strings(self, data):
+        if isinstance(data, str):
+            yield data
+        elif isinstance(data, (dict, list)):
+            for item in data:
+                yield from self.strings(item)
+            for item in data.values() if isinstance(data, dict) else ():
+                yield from self.strings(item)
+
+    def swap(self, data, edits):
+        """Replace confirmed strings in JSON. An empty replacement removes the entry."""
+        if isinstance(data, str):
+            return edits.get(data, data)
+        if isinstance(data, list):
+            return [self.swap(v, edits) for v in data if not (isinstance(v, str) and edits.get(v) == '')]
+        if isinstance(data, dict):
+            return {edits.get(k, k): self.swap(v, edits) for k, v in data.items()
+                    if edits.get(k) != '' and not (isinstance(v, str) and edits.get(v) == '')}
+        return data
 
 
 def placeholder(path):
@@ -639,7 +661,9 @@ class Traces:
             if any(r == real or r in real.parents for r in roots) or path.name == name and path.parent.name == 'skills':
                 rows.append(dict(path=path, kind='link', repo=repo, target=str(real)))
         rows += [dict(path=p, kind='file', repo=r) for p, r in self.commands if p.stem == name]
-        return rows, [s['path'] for s in own if s['bundled']], roots
+        # A marketplace is only a list of what could be installed.
+        return rows, [s['path'] for s in own if s['bundled']
+                      and not {'marketplaces', 'vendor_imports'} & set(s['path'].parts)], roots
 
     def references(self, names):
         """Calls and unclear lines for many names while reading every file once."""
@@ -814,8 +838,10 @@ class Retirement:
         if report['bodies'] and report['listed'] and not report['references']:
             self.apply(report['bodies'], '删除本体', 'body')
             report = trace(self.policy, self.name, count=False)
-        done = report['listed'] and not report['references'] and not report['bodies']
-        return dict(report, state='retired' if done else 'waiting', new=[], notes=self.notes)
+        self.notes += [f"插件 {p['plugin']} 仍自带这个技能，请停用整个插件" for p in report['plugins']]
+        done = report['listed'] and not (report['references'] or report['bodies'] or report['plugins'])
+        state = 'waiting' if not done else 'unchecked' if report['unreadable'] else 'retired'
+        return dict(report, state=state, new=[], notes=self.notes)
 
     def apply(self, rows, title, step):
         shared = {}
@@ -855,20 +881,23 @@ class Retirement:
     def write(self, path, original):
         """Rewrite one file. `original` is the path that the confirmation names."""
         text = path.read_bytes().decode('utf-8')
-        lines = []
-        for line in text.splitlines(keepends=True):
-            body = line.rstrip('\r\n')
-            new = self.edits.get((str(original), body))
-            lines.append(line if new is None else new + line[len(body):] if new else '')
-        result = ''.join(lines)
-        if path.suffix == '.json':
-            data = json.loads(result)
+        edits = {line: new for (name, line), new in self.edits.items() if name == str(original) and new is not None}
+        result = text
+        if path.suffix != '.json':
+            lines = []
+            for line in text.splitlines(keepends=True):
+                body = line.rstrip('\r\n')
+                new = edits.get(body)
+                lines.append(line if new is None else new + line[len(body):] if new else '')
+            result = ''.join(lines)
+        else:
+            data = json.loads(text)
             gone = []
-            pruned = self.mentions.prune(data, gone)
+            pruned = self.mentions.swap(self.mentions.prune(data, gone), edits)
             listing = original == self.policy and self.name not in data.get('retired', [])
             if listing:
                 pruned['retired'] = sorted(data.get('retired', []) + [self.name])
-            if gone or listing:
+            if gone or listing or pruned != data:
                 result = json.dumps(pruned, ensure_ascii=False, indent=2) + '\n'
         if self.mentions.find(path, result)[0]:
             raise ValueError(f'{original} 与确认时的内容不同，请先更新这个仓库')
@@ -877,9 +906,12 @@ class Retirement:
         if path == original and not self.inside(path):
             shutil.copy2(path, self.keep(path))
         part = path.with_name(path.name + '.machost')
-        part.write_bytes(result.encode())
-        shutil.copymode(path, part)
-        os.replace(part, path)
+        try:
+            part.write_bytes(result.encode())
+            shutil.copymode(path, part)
+            os.replace(part, path)
+        finally:
+            part.unlink(missing_ok=True)
         return True
 
     @staticmethod
@@ -954,7 +986,9 @@ def live(result, policy, path, before=None):
     state = {}
     for name in retired:
         rows = sorted({str(r['path']) for r in calls if r['name'] == name})
-        state[name] = dict(bodies=len(places[name]), references=len(rows))
+        bundles = sorted({package(p) for p in found.bodies(name)[1]})
+        state[name] = dict(bodies=len(places[name]) + len(bundles), references=len(rows))
+        result['alerts'] += [f'retired entry {name} 插件 {p}' for p in bundles]
         result['alerts'] += [f'retired entry {name} 本体 {p}' for p in places[name]]
         result['alerts'] += [f'retired entry {name} 引用 {p}' for p in rows]
     result.update(places=places, retired=state, unreadable=found.unreadable, references=[
