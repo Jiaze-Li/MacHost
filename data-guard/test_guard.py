@@ -84,6 +84,45 @@ class Guard(unittest.TestCase):
         shim = pathlib.Path(self.tmp.name) / "swift"; shim.symlink_to(self.lib)
         with mock.patch.object(g, "SHIM", shim): self.assertIn(os.path.realpath(shim.parent) + "/swift", g.links())
 
+    def test_api_editor_runs_inside_the_same_guard_as_codex(self):
+        # Issue 15: the editor writes in the client itself, outside a shell-only sandbox.
+        config, edit = self.codex_editor()
+        api = config.parent.parent / ".codex-api"
+        api.mkdir()
+        (api / "config.toml").write_text("")
+        edit("install")
+        script = self.here / "guard.py"
+        editor = api / "editor"
+        editor.write_text("""#!/usr/bin/python3 -IB
+import pathlib, sys
+work, data = map(pathlib.Path, sys.argv[-2:])
+assert (data / 'original').read_text() == 'ok'
+(work / 'edit').write_text('control')
+try:
+    (data / 'edit').write_text('unexpected')
+except PermissionError:
+    print('denied')
+""")
+        editor.chmod(0o700)
+        (self.lib / "original").write_text("ok")
+        # Replace only the external CLI. The real entry point chooses and execs
+        # the sandbox, so an editor that reaches the protected copy fails here.
+        driver = """
+import runpy, sys
+main = runpy.run_path(sys.argv[1])['main']
+clients = main.__globals__['CLIENTS']
+clients['codex'] = (sys.argv[2], clients['codex'][1])
+main(['run', 'codex', *sys.argv[3:]])
+"""
+        result = subprocess.run(["/usr/bin/python3", "-IB", "-c", driver, str(script), str(editor),
+                                 str(self.sup.parent), str(self.lib)], cwd=self.sup.parent,
+                                env=dict(os.environ, HOME=str(api.parent.resolve()), CODEX_HOME=str(api.resolve())),
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.sup.parent / "edit").read_text(), "control")
+        self.assertFalse((self.lib / "edit").exists(), "API editor created a protected file")
+        self.assertEqual(result.stdout.strip(), "denied")
+
     def test_separate_codex_home_is_not_widened(self):
         t = os.path.realpath(self.tmp.name); conf = f'[projects."{t}/lib"]\ntrust_level = "trusted"\n'
         self.assertEqual(tomllib.loads(g.codex_text(conf, True, False))["default_permissions"], ":read-only")
