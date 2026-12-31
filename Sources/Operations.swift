@@ -120,6 +120,7 @@ private struct OperationsList: View {
     @State private var pending: Operations.Row?
     @State private var compared: String?
     @State private var revision = 0
+    @State private var latestLoad = UUID()
     @State private var baseline: URL?
 
     private func reload(_ file: URL? = nil) {
@@ -128,6 +129,10 @@ private struct OperationsList: View {
     }
 
     private func refresh(automatic: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        // A detached load can outlive the view task that requested it.
+        let request = UUID()
+        latestLoad = request
         busy = true
         notice = ""
         if !automatic {
@@ -137,7 +142,7 @@ private struct OperationsList: View {
         }
         let source = area, file = baseline
         let result = await Task.detached(priority: .utility) { try? source.load(baseline: file) }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, latestLoad == request else { return }
         report = result
         compared = file?.lastPathComponent
         differences = file != nil
