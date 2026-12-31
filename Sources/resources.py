@@ -97,36 +97,64 @@ class Audit:
                 continue
             yield path / name
 
-    def tree(self, folder, depth=0):
-        # Compare attachments only when two distinct definitions have equal bodies.
+    def attachments(self, folder, depth=0):
         if depth > 32:
             raise ValueError('attachment nesting exceeded')
-        items = []
         for path in sorted(self.children(folder, hidden=True)):
             if depth == 0 and path.name == 'SKILL.md':
                 continue
             if path.is_symlink():
-                value = ('link', os.readlink(path))
+                yield path, 'link', os.readlink(path)
             elif path.is_dir():
-                value = ('dir', self.tree(path, depth + 1))
+                yield path, 'dir', None
+                yield from self.attachments(path, depth + 1)
             else:
-                key = str(path)
-                current = stamp(path)
-                if current[2] > self.bytes_left:
-                    raise ValueError('attachment budget exhausted')
+                yield path, 'file', stamp(path)
+
+    def tree(self, folder, entries):
+        items = []
+        for path, kind, value in entries:
+            if kind == 'file':
+                key, current = str(path), value
                 old = self.before.get('assets', {}).get(key, {})
                 if old.get('stamp') == current:
-                    sha = old['sha']
+                    value = old['sha']
                 else:
-                    sha = digest(read_file(path, current[2]))
+                    value = digest(read_file(path, current[2]))
                     self.reads += 1
-                    if current != stamp(path):
-                        raise ValueError('attachment changed during comparison')
-                self.bytes_left -= current[2]
-                self.assets[key] = dict(stamp=current, sha=sha)
-                value = ('file', sha)
-            items.append((path.name, value))
+                if current != stamp(path):
+                    raise ValueError('attachment changed during comparison')
+                self.assets[key] = dict(stamp=current, sha=value)
+            items.append((str(path.relative_to(folder)), kind, value))
         return digest(json.dumps(items).encode())
+
+    def compare(self, definitions):
+        # Reserve the whole group before reading any attachments. Small groups
+        # still get checked even if a large package sorts first by name.
+        groups = {}
+        for path, item in definitions.items():
+            groups.setdefault(item['sha256'], []).append(path)
+        plans, trees, unchecked = [], {}, set()
+        for body, paths in groups.items():
+            if len(paths) < 2:
+                continue
+            try:
+                entries = {p: list(self.attachments(Path(p).parent)) for p in paths}
+                size = sum(v[2] for items in entries.values() for _, k, v in items if k == 'file')
+                plans.append((size, body, entries))
+            except (OSError, ValueError, RuntimeError):
+                unchecked.update(paths)
+        for size, body, entries in sorted(plans):
+            if size > self.bytes_left:
+                unchecked.update(entries)
+                continue
+            self.bytes_left -= size
+            try:
+                trees.update({p: (body, self.tree(Path(p).parent, files))
+                              for p, files in entries.items()})
+            except (OSError, ValueError, RuntimeError):
+                unchecked.update(entries)
+        return trees, unchecked
 
     def record(self, key, path, skill=False):
         if key in self.records:
@@ -398,16 +426,9 @@ def catalog(result, policy, audit, evidence=None):
     definitions = {path: result['records'][row['entries'][0]] for path, row in grouped.items()
                    if row['status'] != 'dangling'}
     names = Counter(row['name'] for path, row in grouped.items() if path in definitions)
-    bodies = Counter(item['sha256'] for item in definitions.values())
-    trees = {}
-    unchecked = set()
-    for path, item in definitions.items():
-        if bodies[item['sha256']] > 1:
-            try:
-                trees[path] = (item['sha256'], audit.tree(Path(path).parent))
-            except (OSError, ValueError, RuntimeError):
-                unchecked.add(path)
-                result['alerts'].append('comparison incomplete ' + grouped[path]['entries'][0])
+    trees, unchecked = audit.compare(definitions)
+    for path in sorted(unchecked):
+        result['alerts'].append('comparison incomplete ' + grouped[path]['entries'][0])
     result['unchecked'] = len(unchecked)
     counts = Counter(trees.values())
     result['copies'] = sum(n > 1 for n in counts.values())

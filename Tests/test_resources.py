@@ -82,6 +82,18 @@ class Inventory(unittest.TestCase):
         self.assertTrue(all(s['duplicate'] == 'unchecked' for s in report['skills']))
         self.assertIn('comparison incomplete shared/one', report['alerts'])
 
+    def test_unaffordable_pair_cannot_starve_smaller_pairs(self):
+        for name in ['a','b','x','y']:
+            large = name in ('a','b')
+            directory = self.install(name, 'large' if large else 'small')
+            with (directory / 'asset').open('wb') as stream:
+                stream.truncate((31 if large else 1) * 1024 * 1024)
+        report = self.scan(catalog=True)
+        self.assertEqual(report['copies'], 1)
+        self.assertEqual(report['unchecked'], 2)
+        self.assertEqual([s['duplicate'] for s in report['skills']],
+                         ['unchecked','unchecked','copy','copy'])
+
     def test_links_preview_repair_and_refuse_overwrite(self):
         source = self.root / 'repo' / 'sample'
         source.mkdir(parents=True)
