@@ -42,6 +42,7 @@ test: .build/tests $(BIN) isolation .build/vm-guardian service
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
+	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_retire.py
 	$(TIMEOUT) 30 .build/tests
 	$(TIMEOUT) 20 sh Tests/cli.sh
 .build/tests: $(BIN) $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift Makefile
