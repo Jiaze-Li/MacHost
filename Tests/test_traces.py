@@ -239,6 +239,18 @@ class Retirement(unittest.TestCase):
         self.assertEqual((report['state'], report['new']), ('changed', [str(rules)]))
         self.assertIn('/handoff', rules.read_text())
 
+    def test_wording_given_for_an_unsaved_copy_waits_and_is_used_once_it_is_saved(self):
+        # The same line stands in two checkouts, so one wording covers both. Only one of them is unsaved.
+        copy = self.old / 'planner/SKILL.md'
+        copy.write_text(copy.read_text() + 'draft\n')
+        report = self.run_script('--retire', 'handoff', '--confirm', self.confirm(self.trace()))
+        self.assertEqual((report['state'], [r['action'] for r in report['references'] if r['path'] == str(copy)]),
+                         ('waiting', ['held']))
+        self.assertTrue(copy.read_text().endswith('invoke `handoff` first.\nKeep this line.\ndraft\n'))
+        self.git(self.old, 'commit', '-qam', 'draft')
+        self.run_script('--retire', 'handoff')
+        self.assertTrue(copy.read_text().endswith('follow the repository.\nKeep this line.\ndraft\n'))
+
     def test_nothing_happens_to_items_that_were_not_confirmed(self):
         confirm = self.confirm(self.trace())
         late = self.write('.openclaw/skills/handoff/SKILL.md', 'new')
