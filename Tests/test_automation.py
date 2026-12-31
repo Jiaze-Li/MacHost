@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import plistlib
 import runpy
@@ -42,6 +43,7 @@ class Automation(unittest.TestCase):
         row = next((r for r in result['rows'] if r.get('label') == self.label), None)
         self.assertIsNotNone(row)
         self.assertIn('每 900 秒', row['detail'])
+        self.assertIn('配置脚本 · ~/dotfiles/mac-scripts/clean-build-cache.sh', row['detail'])
         self.assertIn('正本一致', row['detail'])
         self.assertIn('退出码 0', row['detail'])
         self.assertIn('业务结果待核实', row['detail'])
@@ -137,6 +139,44 @@ class Automation(unittest.TestCase):
         self.assertEqual(collect(self.home)['rows'][0]['state'], '待核实')
         run.return_value.stderr = f'Could not find service "{self.label}" in domain for user gui'
         self.assertEqual(collect(self.home)['rows'][0]['state'], '未加载')
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_shell_wrapped_jobs(self, _):
+        for label, relative, seconds in [('closeout', 'tidy/project.py', 900),
+                                         ('installer', 'Project Updater/update.py', 1800)]:
+            script = self.home / 'Library/Application Support' / relative
+            script.parent.mkdir(parents=True)
+            script.write_text('raise AssertionError("private-body")')
+            command = f'/usr/bin/python3 -Bu "$HOME/Library/Application Support/{relative}" --private; exit $?'
+            job = dict(Label=label, StartInterval=seconds, ProgramArguments=['/bin/bash', '-c', command])
+            (self.agents / (label + '.plist')).write_bytes(plistlib.dumps(job))
+
+            def current():
+                return next(r for r in collect(self.home)['rows'] if r['title'] == label)
+            row = current()
+            self.assertIn('配置脚本 · ~/Library/Application Support/' + relative, row['detail'])
+            self.assertIn('修改于', row['detail'])
+            self.assertIn(f'每 {seconds} 秒', row['detail'])
+            self.assertNotIn('private', str(row))
+            self.assertNotIn('label', row)
+            os.utime(script, (1000000000, 1000000000))
+            self.assertNotEqual(row, current())
+            script.unlink()
+            self.assertIn('文件待核实', current()['detail'])
+            script.symlink_to(self.script)
+            self.assertIn('文件待核实', current()['detail'])
+
+    def test_literal_script_only(self):
+        detail = module['_script_detail']
+        path = str(self.home / 'demo.py')
+        self.assertEqual(detail(self.home, dict(Program=path)), '配置脚本 · ~/demo.py')
+        for args in [['python3', '-c', path], ['python3', '-m', path],
+                     ['bash', '-c', 'echo "$HOME/demo.py"'],
+                     ['bash', '-c', 'python3 "$HOME/../demo.py"'],
+                     ['bash', '-c', 'python3 "$HOME/$(secret).py"'],
+                     ['bash', '-c', 'python3 "$HOME/demo.py"suffix'],
+                     ['bash', '-c', 42], ['python3', '/tmp/data.py']]:
+            self.assertIsNone(detail(self.home, dict(ProgramArguments=args)))
 
     def test_control_requires_unique_reviewed_install(self):
         self.assertTrue(managed(self.home, self.label))

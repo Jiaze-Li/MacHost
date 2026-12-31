@@ -97,6 +97,45 @@ def _trigger(job):
     return '、'.join(result) or '其他或未知'
 
 
+def _script_detail(home, job):
+    """Recognize a literal script operand only. Never evaluate shell text."""
+    args = job.get('ProgramArguments', [])
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return None
+    program = job.get('Program', args[0] if args else '')
+    if not isinstance(program, str):
+        return None
+    name = os.path.basename(program)
+    target = program
+    if name in ('bash', 'sh', 'zsh') and args[1:2] in (['-c'], ['-lc']):
+        # Only the leading Python invocation, with an explicitly quoted path.
+        match = re.match(r'^\s*(?:/usr/bin/)?python3?(?:\s+-[BIuE]+)*\s+"(\$HOME/[^"$`\\]+)"(?=\s|;|$)',
+                         args[2] if len(args) > 2 else '')
+        if not match:
+            return None
+        target = str(home) + match[1][5:]
+    elif name in ('python', 'python3', 'bash', 'sh', 'zsh'):
+        operands = iter(args[1:])
+        target = next(operands, '')
+        if name.startswith('python'):
+            while re.fullmatch('-[BIuE]+', target):
+                target = next(operands, '')
+    path = Path(target)
+    if (not target.isprintable() or len(target) > 1024 or '..' in path.parts
+            or home not in path.parents or path.suffix not in ('.py', '.sh', '.zsh', '.command')):
+        return None
+    detail = '配置脚本 · ~/' + str(path.relative_to(home))
+    if home / 'Library/Application Support' not in path.parents:
+        return detail
+    try:
+        info = path.lstat() if path.parent.resolve(strict=True) == path.parent else None
+        if info and stat.S_ISREG(info.st_mode) and info.st_dev == home.stat().st_dev:
+            return detail + ' · 修改于 ' + time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(info.st_mtime))
+    except ERRORS:
+        pass
+    return detail + ' · 文件待核实'
+
+
 def _status(path, label, deadline):
     unknown = ('待核实', '退出码未知')
     if time.monotonic() >= deadline:
@@ -187,6 +226,9 @@ def collect(home):
         state, code = _status(path, label, deadline)
         detail = [_text(note, 'purpose', '用途待核实'), label + ' · ' + _trigger(job),
                   '~/' + str(path.relative_to(home)), source, code + ' · ' + _evidence(home, label)]
+        script = _script_detail(home, job)
+        if script:
+            detail.insert(2, script)
         row = dict(group='用户启动项', title=_text(note, 'name', label), state=state, bytes=None)
         if managed(home, label):
             row['label'] = label
