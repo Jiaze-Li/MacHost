@@ -20,12 +20,13 @@ struct Failure: Error, CustomStringConvertible {
 /// Every item is reached through open descriptors and links are never followed, so a program that swaps
 /// a folder for a link while root is working cannot steer root to another place.
 enum Tree {
-    static func walk(_ root: String, visit: (String, Int32, stat) -> Void, failed: (String, String) -> Void) {
+    static func walk(_ root: String, excluding: (stat) -> Bool = { _ in false }, visit: (String, Int32, stat) -> Void, failed: (String, String) -> Void) {
         func enter(_ path: String, _ fd: Int32, _ device: dev_t?) {
             defer { close(fd) }
             var info = stat()
             guard fstat(fd, &info) == 0 else { return failed(path, String(cString: strerror(errno))) }
             guard device == nil || device == info.st_dev else { return failed(path, "在另一个盘上") }
+            guard !excluding(info) else { return failed(path, "独立冻结目录") }
             visit(path, fd, info)
             guard info.st_mode & S_IFMT == S_IFDIR else { return }
             guard let folder = fdopendir(openat(fd, ".", O_RDONLY | O_CLOEXEC)) else {
@@ -91,6 +92,13 @@ enum Lock {
         return String(cString: text)
     }
 
+    /// Missing ACL and a failed ACL read are different lock states.
+    static func noACL(_ fd: Int32) -> Bool {
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else { return errno == ENOENT }
+        acl_free(UnsafeMutableRawPointer(acl))
+        return false
+    }
+
     static func isLocked(_ fd: Int32, _ info: stat) -> Bool {
         let folder = info.st_mode & S_IFMT == S_IFDIR
         return info.st_uid == 0 && info.st_mode & (folder ? 0o022 : 0o222) == 0 && rule(fd) == (folder ? folderRule : nil)
@@ -104,16 +112,27 @@ enum Lock {
             && acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0
     }
 
+    static func withLocalFiles<T>(_ body: () throws -> T) throws -> T {
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, scope = IOPOL_SCOPE_THREAD
+        let policy = getiopolicy_np(kind, scope)
+        guard policy >= 0, setiopolicy_np(kind, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw Failure.system("无法禁用云文件自动下载") }
+        defer { setiopolicy_np(kind, scope, policy) }
+        return try body()
+    }
+
     /// Without `apply` this only looks. `settled` skips whatever changed within the last hour.
-    static func run(_ roots: [String], apply: Bool = false, settled: Bool = true) -> Report {
-        // Looking at a file that is only in the cloud must not download it.
-        let policy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
-        setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
-        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, policy) }
+    static func run(_ roots: [String], apply: Bool = false, settled: Bool = true, excluding: (stat) -> Bool = { _ in false }) -> Report {
+        do {
+            return try withLocalFiles { scan(roots, apply: apply, settled: settled, excluding: excluding) }
+        } catch { return Report(failed: [String(describing: error)]) }
+    }
+
+    private static func scan(_ roots: [String], apply: Bool, settled: Bool, excluding: (stat) -> Bool) -> Report {
         var report = Report()
         let recent = time(nil) - 3600
         for root in roots {
-            Tree.walk(root, visit: { path, fd, info in
+            Tree.walk(root, excluding: excluding, visit: { path, fd, info in
                 let folder = info.st_mode & S_IFMT == S_IFDIR
                 if isLocked(fd, info) {
                     report.locked += 1
@@ -135,13 +154,15 @@ enum Lock {
     }
 
     /// Gives one file, or one folder with everything in it, back to the user.
-    static func unlock(_ path: String, to user: uid_t, leaving rule: String? = openRule) throws {
+    static func unlock(_ path: String, to user: uid_t, leaving rule: String? = openRule, excluding: (stat) -> Bool = { _ in false }) throws {
         guard user != 0, let account = getpwuid(user) else { throw Failure("请用普通账户通过 sudo 运行") }
         guard let real = realpath(path, nil).map({ String(cString: $0) }) else { throw Failure.system(path) }
         var place = real, inside = false
         while place != "/" && !inside {
             let fd = open(place, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
             guard fd >= 0 else { throw Failure.system(place) }
+            var entry = stat()
+            guard fstat(fd, &entry) == 0, !excluding(entry) else { close(fd); throw Failure("不能解锁冻结目录") }
             inside = Self.rule(fd) == folderRule
             close(fd)
             place = (place as NSString).deletingLastPathComponent
@@ -159,7 +180,7 @@ enum Lock {
         let fd = open(real, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0, fstat(fd, &info) == 0 else { throw Failure.system(real) }
         if info.st_mode & S_IFMT == S_IFDIR {
-            Tree.walk(real, visit: release, failed: { problems.append($0 + "：" + $1) })
+            Tree.walk(real, excluding: excluding, visit: release, failed: { problems.append($0 + "：" + $1) })
         } else {
             release(real, fd, info)
         }

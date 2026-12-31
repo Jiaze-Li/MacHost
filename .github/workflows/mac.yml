@@ -26,3 +26,7 @@ jobs:
         env:
           FIXTURE_RUNNER: ${{ runner.environment }}
         run: sh Tests/archive_lock_install.sh
+      - name: Exercise registered immutable directories on the disposable Mac
+        env:
+          FIXTURE_RUNNER: ${{ runner.environment }}
+        run: /usr/bin/python3 -I -B Tests/freeze_install.py

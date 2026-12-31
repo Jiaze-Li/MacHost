@@ -106,6 +106,38 @@ sudo /Library/ArchiveLock/archive-lock uninstall      # 停掉任务，文件全
 
 Word、Excel 等应用保存时会先写临时文件再替换原文件。改这类文件要解锁它所在的文件夹，只解锁文件本身会保存失败。卸载和解锁会把文件权限统一为 0644，不恢复原来的权限位。
 
+### 独立冻结目录
+
+需要程序自动封存时，使用新目录，单独登记。父目录必须已存在，使用真实绝对路径，与 /Library 同卷。目标不能已存在，不能在普通归档目录里面或包含它。再次登记同一路径只核对身份。登记不更换程序、不重启服务，也不改普通归档清单。
+
+**安装和更新需要单独授权。** install-freeze 将替换 /Library/ArchiveLock/archive-lock 并启动 local.archive-freeze 服务。先记录原 archive-lock status 和现有归档任务结果。安装后立即重新核对“系统设置 › 隐私与安全性 › 完全磁盘访问权限”对新程序的授权。若已有普通归档任务，确认 archive-lock status 与原结果一致，再检查下一次系统任务的 /Library/ArchiveLock/lock.log，确认它仍能读取所有已登记目录。原任务失败时先恢复授权，暂停新登记。
+
+```sh
+make .build/archive-lock
+sudo .build/archive-lock install-freeze
+```
+
+完成上述核验后，使用已安装的工具登记和提交。
+
+```sh
+sudo /Library/ArchiveLock/archive-lock register-freeze "/absolute/parent/new-vault"
+/Library/ArchiveLock/archive-lock verify "/absolute/parent/new-vault"
+/Library/ArchiveLock/archive-lock freeze "/absolute/parent/new-vault" < request.json
+```
+
+普通账户交给 freeze 的标准输入是有序 JSON 数组。每项含 source（本机绝对路径，不允许链接或云占位）、name（不超过 255 字节，英文字母、数字、点、横线和下划线，不以点开头，不分大小写去重）和 sha256（64 位小写十六进制）。请求和内部元数据各限 32 MiB。例如空文件的请求如下。
+
+```json
+[{"source":"/absolute/input/empty","name":"empty","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]
+```
+
+- 只有登记用户能提交。客户端读入文件并把字节送给服务。服务不接收来源路径，不执行用户命令。每项核对摘要后以独立的 root 只读副本发布。同名同内容复验，同名不同内容拒绝。提交顺序就是发布顺序，调用方把版本清单放在最后。
+- freeze 退出 0 表示逐项内容与权限核验通过。非 0 或未收到答复必须按未确认处理，保留来源，可按原请求重试。前面已完成的文件保留。断电可能留下隐藏的 .freeze- 临时文件，不能作为历史使用。verify 检查本机登记身份、路径、锁和文件是否已下载，不核验内容摘要或云端状态。
+- 根目录只有系统可写，固定根及父目录身份，拒绝普通用户直接增删改名。登记保存在 /Library/ArchiveLock/frozen.json。普通归档 lock、unlock、install 不应覆盖此目录。安装冻结服务后禁止批量 uninstall。需要暂停接收时，经管理员确认执行 sudo launchctl bootout system/local.archive-freeze，文件和登记保留。下次开机会再启动。
+- 同一用户下的任何程序都能提交新内容。业务程序仍要检查来源、版本、关联和恢复能力。上层目录被移动会导致校验失败，不能防止上层目录本身被移动。机器管理员、云端和其他设备的操作不在权限保证内。网盘须另行验证下载、同步和异机取回。
+
+每次新增登记后，由管理员另行保留可信的完整 /Library/ArchiveLock/frozen.json 副本，包含路径、登记账户、卷设备号、目录与父目录的 inode。登记只有这一份生效。丢失、损坏或回滚时，普通提交和重新登记不能凭目录名重新认领。核对可信副本覆盖全部登记、账户及路径后，可执行 `sudo /Library/ArchiveLock/archive-lock recover-freeze < verified-frozen.json`。工具只读取管理员提供的登记，复核全部原目录的物理路径、身份、锁和本地文件，不修改目录，不允许遗漏仍可读的登记。无法核实原身份或没有可信副本时停止。请勿使用服务调用方生成或来源不明的文件。恢复后对每个目录执行 verify，另由业务端校验版本和内容。
+
 ### 不能保证的事
 
 - **移动整个文件夹进来**：文件夹本身立刻不能删和改名，但里面的文件要到自动处理后才受保护。同一个盘上的移动不会继承 ACL。复制进来没有这个空档。
