@@ -113,7 +113,7 @@ struct RetireSheet: View {
                 Button("重新查找") { Task { await model.trace() } }.disabled(model.working)
                 Spacer()
                 Button("关闭", action: close)
-                if model.plan?.confirmed == true && model.plan?.state != "changed" {
+                if let plan = model.plan, plan.confirmed, !plan.clean, plan.state != "changed" {
                     Button("继续") { Task { await model.resume() } }.disabled(model.working)
                 }
                 Button("确认退役") { Task { await model.confirm() } }.buttonStyle(.borderedProminent).disabled(!model.ready)

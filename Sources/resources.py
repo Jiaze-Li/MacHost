@@ -597,6 +597,7 @@ class Traces:
         self.walk()
 
     def walk(self):
+        """Visit the home folder once. Plugins and system bundles are entered too, marked as bundled."""
         stack = [(self.home, False, None, None, False)]
         while stack:
             folder, bundled, repo, owner, guide = stack.pop()
@@ -825,6 +826,10 @@ class Retirement:
         report = trace(self.policy, self.name, count=False)
         new = [str(r['path']) for r in report['bodies'] if str(r['path']) not in self.choice['bodies']]
         new += [str(r['path']) for r in report['references'] if (str(r['path']), r['text']) not in self.edits]
+        if not self.fresh:
+            # Unsaved work had no wording to confirm. Once it is saved, ask for one.
+            new += [str(r['path']) for r in report['references'] if not r['auto'] and r['action'] != 'held'
+                    and self.edits.get((str(r['path']), r['text']), '') is None]
         if new:
             return dict(report, state='changed', new=new, notes=[])
         for row in report['references']:
@@ -987,6 +992,8 @@ def live(result, policy, path, before=None):
     if not isinstance(retired, list) or not all(isinstance(n, str) and re.fullmatch(r'\w[\w.:-]*', n) for n in retired):
         raise ValueError('invalid retired names')
     found = Traces(path)
+    # Retired names are searched everywhere, inside plugins and system bundles too. Other names that
+    # exist only in a bundle are left out: they are managed as a plugin and have no callers to show.
     names = {s['name'] for s in found.skills if not s['bundled']} | set(retired)
     names = {n for n in names if re.fullmatch(r'\w[\w.:-]*', n)}
     calls, _ = found.references(sorted(names))

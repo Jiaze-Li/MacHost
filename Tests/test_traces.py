@@ -220,6 +220,25 @@ class Retirement(unittest.TestCase):
         self.assertEqual(self.names(report['bodies']), ['code/skills-old/handoff'])
         self.assertEqual(draft.read_text(), 'unfinished work')
 
+    def test_an_unsaved_reference_asks_for_wording_once_it_is_saved(self):
+        rules = self.app / 'AGENTS.md'
+        rules.write_text(rules.read_text() + 'draft\n')
+        plan = self.trace()
+        confirm = self.confirm(plan)
+        data = json.loads(confirm.read_text())
+        for row in data['references']:
+            if row['path'] == str(rules):
+                row['new'] = None
+        confirm.write_text(json.dumps(data))
+        report = self.run_script('--retire', 'handoff', '--confirm', confirm)
+        self.assertEqual((report['state'], [r['action'] for r in report['references'] if r['path'] == str(rules)]),
+                         ('waiting', ['held']))
+        self.git(self.app, 'commit', '-qam', 'draft')
+        self.git(self.app, 'push', '-q')
+        report = self.run_script('--retire', 'handoff')
+        self.assertEqual((report['state'], report['new']), ('changed', [str(rules)]))
+        self.assertIn('/handoff', rules.read_text())
+
     def test_nothing_happens_to_items_that_were_not_confirmed(self):
         confirm = self.confirm(self.trace())
         late = self.write('.openclaw/skills/handoff/SKILL.md', 'new')
@@ -312,7 +331,10 @@ class Retirement(unittest.TestCase):
         self.write('.codex/plugins/cache/market/tools/1/skills/handoff/SKILL.md', 'vendor')
         report = self.run_script('--retire', 'handoff')
         self.assertEqual(report['state'], 'waiting')
-        self.assertIn('retired entry handoff 插件 market/tools', self.run_script('--catalog', '--traces')['alerts'])
+        self.write('.codex/skills/.system/handoff/SKILL.md', 'built in')
+        alerts = self.run_script('--catalog', '--traces')['alerts']
+        self.assertEqual([a for a in alerts if a.startswith('retired')],
+                         ['retired entry handoff 插件 .codex/.system', 'retired entry handoff 插件 market/tools'])
 
     def test_zero_is_not_retired_while_something_could_not_be_read(self):
         folder = self.home / 'private'
