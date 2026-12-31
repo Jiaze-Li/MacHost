@@ -5,7 +5,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 unset PERL5LIB PERL5OPT DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
 case "${1:-}" in
-    install|resume|recover) test "$#" = 2 || exit 64 ;;
+    install|update|resume|recover) test "$#" = 2 || exit 64 ;;
     pause|check) test "$#" = 1 || exit 64 ;;
     *) exit 64 ;;
 esac
@@ -25,19 +25,46 @@ digest() {
     printf '%s\n%s\n' "$a" "$b" | /usr/bin/shasum -a 256 | /usr/bin/awk '{print $1}'
 }
 case "$1" in
-    check|install)
+    check|install|update)
         /usr/bin/codesign --verify --strict .build/guardian
         /usr/bin/plutil -lint Service/$label.plist
         hash=$(digest .build/guardian Service/$label.plist)
         echo "guardian + plist SHA256 $hash"
         if test "$1" = check; then exec .build/machost clearance; fi
-        test ! -e "$db" && test ! -L "$db" && test ! -e "$job" && test ! -L "$job" || exit 73
+        if test "$1" = install; then
+            test ! -e "$db" && test ! -L "$db" && test ! -e "$job" && test ! -L "$job" || exit 73
+        else
+            test -d "$db" && test ! -L "$db" && test "$(stat -f %u "$db")" = 0 || exit 77
+            /usr/bin/cmp -s "Service/$label.plist" "$job" || { echo 'The job file differs. update replaces only the program.' >&2; exit 78; }
+        fi
         ;;
     pause|recover|resume)
         test -d "$db" && test ! -L "$db" && test "$(stat -f %u "$db")" = 0 || exit 77
         hash=$(digest "$db/guardian" "$job")
         ;;
 esac
+# A heartbeat written after the given second, and a healthy protection report.
+healthy() {
+    for i in $(seq 1 20); do
+        if test "$(stat -f %m "$db/heartbeat" 2>/dev/null || echo 0)" -gt "$1" &&
+            .build/machost protection | grep -q 'level=normal .*action=allow .*locked=false'; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+restart() { sudo /bin/launchctl kickstart -k "system/$label"; }
+# While guardian.old exists, the program beside it is unproven. Put the old one back and leave no other file.
+undo() {
+    trap - EXIT
+    trap '' HUP INT TERM
+    if test -e "$db/guardian.old"; then
+        # Renaming between two links to one file keeps both, so the second name goes separately.
+        if sudo /bin/mv -f "$db/guardian.old" "$db/guardian"; then sudo /bin/rm -f "$db/guardian.old" || true
+        else echo 'Could not put the old version back. Run update again.' >&2; fi
+        restart || echo 'Could not restart the old version.' >&2
+    fi
+    sudo /bin/rm -f "$db/guardian.next" || true
+}
 test -t 0 || exit 77
 if test "$1" = pause; then
     sudo /bin/launchctl disable "system/$label"
@@ -48,10 +75,36 @@ if test "$1" = pause; then
     exit 0
 fi
 test "$hash" = "$2" || { echo 'Release digest mismatch.' >&2; exit 78; }
-if test "$1" != install; then
+if test "$1" = update; then
+    /bin/launchctl print "system/$label" >/dev/null 2>&1 || { echo 'Resume first.' >&2; exit 75; }
+elif test "$1" != install; then
     if /bin/launchctl print "system/$label" >/dev/null 2>&1; then echo 'Pause first.' >&2; exit 75; fi
 fi
 test ! -e "$HOME/.machost-busy" || { echo 'Unverified work remains.' >&2; exit 75; }
+if test "$1" = update; then
+    if test -e "$db/guardian.old" || test -e "$db/guardian.next"; then echo 'Clearing an interrupted update.'; undo; fi
+    if test "$(digest "$db/guardian" "$job")" = "$2"; then echo 'This version is already installed.'; exit 0; fi
+    test ! -e "$db/incident" && test ! -L "$db/incident" || exit 75
+    .build/machost clearance
+    trap undo EXIT
+    trap 'exit 130' HUP INT TERM
+    sudo /usr/bin/install -o root -g wheel -m 755 .build/guardian "$db/guardian.next"
+    test "$(digest "$db/guardian.next" "$job")" = "$2" || exit 78
+    sudo /bin/ln "$db/guardian" "$db/guardian.old"
+    sudo /bin/mv -f "$db/guardian.next" "$db/guardian"
+    restart
+    if healthy "$(date +%s)"; then
+        sudo /bin/rm -f "$db/guardian.old"
+        trap - EXIT
+        echo 'Updated. The old version was removed.'
+        exit 0
+    fi
+    undo
+    echo 'The new version was not healthy. The old version is back.' >&2
+    if ! healthy "$(date +%s)"; then echo 'The old version is not healthy either. Inspect before running work.' >&2; fi
+    .build/machost protection
+    exit 75
+fi
 .build/machost clearance
 case "$1" in
     install)
@@ -70,13 +123,10 @@ test ! -e "$db/incident" && test ! -L "$db/incident" || exit 75
 test "$(digest "$db/guardian" "$job")" = "$2" || exit 78
 sudo /bin/launchctl enable "system/$label"
 sudo /bin/launchctl bootstrap system "$job"
-for i in $(seq 1 20); do
-    if .build/machost protection | grep -q 'level=normal .*action=allow .*locked=false'; then
-        .build/machost protection
-        exit 0
-    fi
-    sleep 1
-done
+if healthy 0; then
+    .build/machost protection
+    exit 0
+fi
 echo 'Service loaded but no healthy heartbeat. Inspect before running work.' >&2
 .build/machost protection
 exit 75
