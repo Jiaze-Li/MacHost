@@ -276,6 +276,71 @@ func expect(_ ok: Bool, _ message: String) {
             expect(output == nil, "系统工具输出超过 4 MiB 必须拒绝")
         }
         do {
+            let dir = root.appendingPathComponent("slow-list")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let state = Control(directory: dir)
+            var monitor = Guardian(control: state, collectWriter: { "writer=unknown" }, requestPowerOff: { fatalError() })
+            var fs = statfs()
+            expect(statfs("/System/Volumes/Data", &fs) == 0, "读取测试机 Data 设备")
+            let id = withUnsafeBytes(of: fs.f_mntfromname) {
+                String(decoding: $0.dropFirst(5).prefix { $0 != 0 }, as: UTF8.self)
+            }
+            let info = try PropertyListSerialization.data(fromPropertyList: [
+                "DeviceIdentifier": id, "APFSContainerSize": 500_000_000_000,
+                "APFSContainerFree": 128_000_000_000, "FreeSpace": 0
+            ], format: .xml, options: 0)
+            let sample = Reading.sample { args, _, timeout in
+                if args == ["/usr/sbin/diskutil", "info", "-plist", "/System/Volumes/Data"] {
+                    return .init(status: 0, data: info)
+                }
+                timeout()
+                return nil
+            }
+            expect(sample.container == 128_000_000_000, "全盘枚举超时时仍可取得 Data 所在容器的实时容量")
+            monitor.accept(Reading(seconds: 100, container: sample.container, data: 127_000_000_000,
+                                   objects: 100, swap: 0, pressure: 1))
+            expect(state.ready(at: 100) && state.summary(at: 100).contains("free=127000000000 "),
+                   "全盘枚举阻塞不应中断有完整读数的任务，仍取较小值")
+            let legacy = try PropertyListSerialization.data(fromPropertyList: [
+                "Containers": [["Volumes": [["DeviceIdentifier": id]], "CapacityCeiling": 500_000_000_000,
+                                "CapacityFree": 15_000_000_000]]
+            ], format: .xml, options: 0)
+            let partial = try PropertyListSerialization.data(fromPropertyList: ["DeviceIdentifier": id],
+                                                              format: .xml, options: 0)
+            let compatible = Reading.sample { args, budget, _ in
+                expect(budget > 0 && budget <= 6, "兼容查询不得延长原有采样预算")
+                return .init(status: 0, data: args.contains("list") ? legacy : partial)
+            }
+            expect(compatible.container == 15_000_000_000, "定向结果缺少容器字段时仍能识别原接口报告的危险容量")
+            let failed = Reading.sample { _, _, timeout in
+                timeout()
+                return nil
+            }
+            monitor.accept(failed)
+            expect(state.mustStop(at: failed.seconds) && state.summary(at: failed.seconds).contains("free=-1 "),
+                   "无实时容器读数时禁止沿用先前容量")
+            expect(state.history.contains("apfsQuery=timeout ") && state.history.contains("apfsMs="),
+                   "私有事件须区分 APFS 超时并记录耗时")
+            let invalid = Reading.sample { _, _, _ in .init(status: 0, data: Data()) }
+            monitor.accept(invalid)
+            expect(state.mustStop(at: invalid.seconds) && state.history.contains("apfsQuery=plist "),
+                   "连续缺测时仍须区分无效 plist 与超时")
+        }
+        do {
+            var info: [String: Any] = ["DeviceIdentifier": "diskX", "APFSContainerSize": 100,
+                                       "APFSContainerFree": 31, "FreeSpace": 0]
+            expect(Reading.apfsFree(info, device: "diskX") == 31, "Data 定向查询须读取容器空闲量，不能使用卷 FreeSpace")
+            expect(Reading.apfsFree(info, device: "diskY") == nil, "拒绝其他设备的容器读数")
+            info["APFSContainerFree"] = 101
+            expect(Reading.apfsFree(info, device: "diskX") == nil, "拒绝超过容器大小的读数")
+            for invalid in [NSNumber(value: false), NSNumber(value: 0.1)] {
+                info["APFSContainerFree"] = invalid
+                expect(Reading.apfsFree(info, device: "diskX") == nil, "不能把布尔或小数容量当成满盘")
+            }
+            info["APFSContainerFree"] = 0
+            expect(Reading.apfsFree(info, device: "diskX") == 0, "满盘是有效危险读数")
+        }
+        do {
             let direct = ["Containers": [["CapacityCeiling": 100, "CapacityFree": 31, "Volumes": [["DeviceIdentifier": "diskX"]]]]]
             expect(Reading.apfsFree(direct, device: "diskX") == 31, "支持容器直接提供的空闲字节")
         }

@@ -7,6 +7,8 @@ struct Reading {
     let objects: Int64?
     let swap: Int64?
     let pressure: Int32?
+    var apfsQuery = "unsampled"
+    var apfsMs = 0
 
     var complete: Bool {
         free != nil && (objects ?? -1) >= 0 && (swap ?? -1) >= 0 && [1, 2, 4].contains(pressure ?? 0)
@@ -20,44 +22,86 @@ struct Reading {
 
 extension Reading {
     static func apfsFree(_ plist: [String: Any], device: String) -> Int64? {
+        func bytes(_ raw: Any?) -> Int64? {
+            guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                  !CFNumberIsFloatType(n) else { return nil }
+            return Int64(exactly: n)
+        }
+        if plist["Containers"] == nil {
+            guard plist["DeviceIdentifier"] as? String == device,
+                  let size = bytes(plist["APFSContainerSize"]), size > 0,
+                  let free = bytes(plist["APFSContainerFree"]), (0...size).contains(free)
+            else { return nil }
+            return free
+        }
         guard let containers = plist["Containers"] as? [[String: Any]] else { return nil }
         let matched = containers.filter { container in
             let volumes = container["Volumes"] as? [[String: Any]]
             return volumes?.contains { $0["DeviceIdentifier"] as? String == device } == true
         }
         guard matched.count == 1, let row = matched.first,
-              let capacity = (row["CapacityCeiling"] as? NSNumber)?.int64Value, capacity > 0 else { return nil }
+              let capacity = bytes(row["CapacityCeiling"]), capacity > 0 else { return nil }
         if let raw = row["CapacityFree"] {
-            guard let free = (raw as? NSNumber)?.int64Value, (0...capacity).contains(free) else { return nil }
+            guard let free = bytes(raw), (0...capacity).contains(free) else { return nil }
             if let used = row["CapacityInUse"] {
-                guard (used as? NSNumber)?.int64Value == capacity - free else { return nil }
+                guard bytes(used) == capacity - free else { return nil }
             }
             return free
         }
-        guard let used = (row["CapacityInUse"] as? NSNumber)?.int64Value,
+        guard let used = bytes(row["CapacityInUse"]),
               (0...capacity).contains(used) else { return nil }
         return capacity - used
     }
 }
 
 extension Reading {
-    private static func containerFree(_ device: String) -> Int64? {
-        guard let result = SystemTool.run(["/usr/sbin/diskutil", "apfs", "list", "-plist"], timeout: 6),
-              result.status == 0,
-              let root = try? PropertyListSerialization.propertyList(from: result.data, format: nil) as? [String: Any]
-        else { return nil }
-        return apfsFree(root, device: device)
+    typealias Query = ([String], Double, () -> Void) -> SystemTool.Reply?
+
+    private static func containerFree(_ device: String, query: Query, outcome: inout String) -> Int64? {
+        let deadline = ProcessInfo.processInfo.systemUptime + 6
+        func read(_ args: [String]) -> [String: Any]? {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { outcome = "timeout"; return nil }
+            var timedOut = false
+            guard let result = query(args, remaining, { timedOut = true }) else {
+                outcome = timedOut ? "timeout" : "tool"
+                return nil
+            }
+            guard result.status == 0 else { outcome = "exit-\(result.status)"; return nil }
+            guard let root = try? PropertyListSerialization.propertyList(from: result.data, format: nil) as? [String: Any]
+            else { outcome = "plist"; return nil }
+            return root
+        }
+        guard let info = read(["/usr/sbin/diskutil", "info", "-plist", "/System/Volumes/Data"]) else { return nil }
+        guard info["DeviceIdentifier"] as? String == device else { outcome = "device"; return nil }
+        // Only missing fields justify an older API. Never retry a timeout or contradictory reading.
+        let fallback = info["APFSContainerFree"] == nil || info["APFSContainerSize"] == nil
+        let free: Int64?
+        if fallback {
+            guard let list = read(["/usr/sbin/diskutil", "apfs", "list", "-plist"]) else { return nil }
+            guard list["Containers"] != nil else { outcome = "capacity"; return nil }
+            free = apfsFree(list, device: device)
+        } else {
+            free = apfsFree(info, device: device)
+        }
+        outcome = free == nil ? "capacity" : (fallback ? "list" : "ok")
+        return free
     }
 
-    static func sample() -> Reading {
+    static func sample(query: Query = { SystemTool.run($0, timeout: $1, onTimeout: $2) }) -> Reading {
+        var outcome = "statfs"
+        var elapsed = 0
         var fs = statfs()
         var container: Int64?, data: Int64?, objects: Int64?
         if statfs("/System/Volumes/Data", &fs) == 0 {
             let device = withUnsafeBytes(of: fs.f_mntfromname) {
                 String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
             }
+            outcome = "device"
             if device.hasPrefix("/dev/disk") {
-                container = containerFree(String(device.dropFirst(5)))
+                let start = ProcessInfo.processInfo.systemUptime
+                container = containerFree(String(device.dropFirst(5)), query: query, outcome: &outcome)
+                elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
             }
             data = Int64(exactly: fs.f_bavail * UInt64(fs.f_bsize))
             if fs.f_files >= fs.f_ffree { objects = Int64(exactly: fs.f_files - fs.f_ffree) }
@@ -71,7 +115,7 @@ extension Reading {
         let pressureOK = sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &size, nil, 0) == 0
         return Reading(seconds: Int(ProcessInfo.processInfo.systemUptime), container: container,
                        data: data, objects: objects, swap: swapOK ? Int64(exactly: swap.xsu_used) : nil,
-                       pressure: pressureOK ? pressure : nil)
+                       pressure: pressureOK ? pressure : nil, apfsQuery: outcome, apfsMs: elapsed)
     }
 
     var description: String {
