@@ -21,13 +21,18 @@ enum NativeSeal: String {
             guard directory || (!ancestor && info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1)
                 else { return .unknown }
             guard info.st_uid == 0 else { return .open }
-            let sticky = ancestor && info.st_mode & S_ISVTX != 0
+            // A sticky parent may be writable (e.g. /private/tmp). Every child
+            // along this chain still has to be root-owned. Never exempt a target.
+            let sticky = ancestor && directory && info.st_mode & S_ISVTX != 0
             guard sticky || info.st_mode & (directory ? 0o022 : 0o222) == 0 else { return .open }
             if let acl = acl_get_link_np(name, ACL_TYPE_EXTENDED) {
                 acl_free(UnsafeMutableRawPointer(acl))
                 return .unknown
             }
             guard errno == ENOENT else { return .unknown }
+            // Unreadable objects (including mode 000) do not qualify as usable archives.
+            // Flags such as immutable cannot substitute for ownership, modes or ACL checks.
+            guard access(name, directory ? R_OK | X_OK : R_OK) == 0 else { return .unknown }
             if !sticky {
                 if access(name, W_OK) == 0 { return .open }
                 guard errno == EACCES || errno == EROFS || errno == EPERM else { return .unknown }
