@@ -18,6 +18,12 @@ func testOperations() throws {
     expect(result.visible(group: "", search: "", differences: true).count == 4, "仅隐藏已一致记录，保留未核实")
     expect(result.visible(group: "应用", search: "CHANGED", differences: true).map(\.title) == ["changed"], "筛选结果保留目标应用")
     expect(result.visible(group: "配置", search: "", differences: false).isEmpty, "按来源筛选")
+    let fixture = #"{"rows":[{"group":"用户启动项","title":"维护","state":"已停用","detail":"路径","purpose":"释放空间","trigger":"每天 10:30","result":"仅预览","actions":[{"action":"restore","token":"sample","detail":"下次登录生效"}]}],"warnings":[]}"#
+    let scripts = try JSONDecoder().decode(Operations.self, from: Data(fixture.utf8))
+    for term in ["释放空间", "每天", "已停用", "仅预览", "恢复"] {
+        expect(scripts.visible(group: "", search: term, differences: false).count == 1, "脚本管理可筛选 " + term)
+    }
+    expect(scripts.visible(group: "", search: "sample", differences: false).isEmpty, "操作令牌不参与搜索")
     var bad = old
     bad.rows.append(entry("same"))
     expect((try? new.compare(bad)) == nil, "重复标识不可静默覆盖")

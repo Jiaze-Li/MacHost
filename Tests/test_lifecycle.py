@@ -39,6 +39,46 @@ class Lifecycle(unittest.TestCase):
 
     probe = 'loaded'
 
+    def test_inventory_only_folds_exact_script_path(self):
+        script = self.home / 'dotfiles/mac-scripts/demo.sh'
+        other = self.home / 'dotfiles/agent-env/demo.sh'
+        other.parent.mkdir()
+        for path in (script, other):
+            path.write_text('exit 1')
+        job = dict(Label=self.label, ProgramArguments=['/bin/sh', str(script)], StartInterval=900)
+        for path in (self.agent, self.source):
+            path.write_bytes(plistlib.dumps(job))
+        rows = json.loads(self.cli('--inventory'))['rows']
+        self.assertEqual(len(rows), 2)
+        self.assertIn('agent-env/demo.sh', next(r for r in rows if r['group']=='脚本正本')['detail'])
+        row = next(r for r in rows if r.get('label') == self.label)
+        self.assertIn('启动项提及', row['detail'])
+        self.assertEqual(row['trigger'], '每 900 秒')
+        self.assertIn('业务结果待核实', row['result'])
+
+    def test_single_management_row_across_moves(self):
+        notes = self.park.parent / 'tasks.json'
+        notes.parent.mkdir(parents=True)
+        notes.write_text(json.dumps({self.label: dict(name='缓存维护', purpose='清理构建缓存')}))
+
+        def check(actions):
+            rows = json.loads(self.cli('--inventory'))['rows']
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['title'], '缓存维护')
+            self.assertIn('清理构建缓存', rows[0]['detail'])
+            choices = {a['action']: a['token'] for a in rows[0].get('actions', [])}
+            self.assertEqual(set(choices), set(actions))
+            return choices
+
+        self.cli('pause', self.label, check(['pause'])['pause'])
+        check(['restore'])
+        self.probe = 'missing'
+        self.cli('retire', self.label, check(['restore', 'retire'])['retire'])
+        self.cli('restore', self.label, check(['restore'])['restore'])
+        self.assertEqual(self.agent.read_bytes(), self.data)
+        self.source.write_bytes(self.data + b' ')
+        check([])
+
     def cli(self, *args, ok=True, program=PROGRAM):
         result = subprocess.run([sys.executable, '-I', '-B', '-c', program, *args],
                                 env=dict(HOME=str(self.home), PROBE=self.probe), capture_output=True, text=True, timeout=4)

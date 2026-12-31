@@ -97,7 +97,7 @@ def _trigger(job):
     return '、'.join(result) or '其他或未知'
 
 
-def _script_detail(home, job):
+def _script_path(home, job):
     """Recognize a literal script operand only. Never evaluate shell text."""
     args = job.get('ProgramArguments', [])
     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
@@ -123,6 +123,13 @@ def _script_detail(home, job):
     path = Path(target)
     if (not target.isprintable() or len(target) > 1024 or '..' in path.parts
             or home not in path.parents or path.suffix not in ('.py', '.sh', '.zsh', '.command')):
+        return None
+    return path
+
+
+def _script_detail(home, job):
+    path = _script_path(home, job)
+    if path is None:
         return None
     detail = '配置脚本 · ~/' + str(path.relative_to(home))
     if home / 'Library/Application Support' not in path.parents:
@@ -199,9 +206,10 @@ def _evidence(home, label):
     return '业务结果待核实'
 
 
-def collect(home):
+def collect(home, notes=None):
     rows, warnings = [], []
-    notes = _notes(home, warnings)
+    if notes is None:
+        notes = _notes(home, warnings)
     deadline = time.monotonic() + 6
     jobs = []
     try:
@@ -229,7 +237,10 @@ def collect(home):
         script = _script_detail(home, job)
         if script:
             detail.insert(2, script)
-        row = dict(group='用户启动项', title=_text(note, 'name', label), state=state, bytes=None)
+        row = dict(group='用户启动项', title=_text(note, 'name', label), state=state, bytes=None,
+                   trigger=_trigger(job), result=detail[-1], purpose=detail[0])
+        if script:
+            row['scriptPath'] = '~/' + str(_script_path(home, job).relative_to(home))
         if managed(home, label):
             row['label'] = label
             detail.append('退役前先停用并核实依赖，保留正本')
@@ -241,6 +252,8 @@ def collect(home):
         if note.get('manual') is True or note.get('scriptOnly') is True:
             rows.append(dict(group='手动工具' if note.get('manual') else '脚本说明',
                              title=_text(note, 'name', '未命名'), state='仅登记', bytes=None,
+                             trigger='手动' if note.get('manual') else '待核实',
+                             purpose=_text(note, 'purpose', '用途待核实'), result='运行结果待核实',
                              detail=_text(note, 'purpose', '用途待核实') + '\n入口与运行结果待核实'))
     try:
         _scripts(home, jobs, rows, warnings)
@@ -302,7 +315,7 @@ def _scripts(home, jobs, rows, warnings):
             if items:
                 detail.append(title + ' · ' + '、'.join(sorted(items)[:10]))
         detail.append('按文件名提示，退役前须复核引用、停用入口并留存正本')
-        rows.append(dict(group='脚本正本', title=path.name, detail='\n'.join(detail),
+        rows.append(dict(group='脚本正本', title=path.name, scriptPath=rel, detail='\n'.join(detail),
                          state='有入口线索' if links or refs or callers else '入口待核实', bytes=None))
 
 

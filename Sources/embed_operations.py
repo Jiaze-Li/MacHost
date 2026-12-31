@@ -7,6 +7,7 @@ for name in ['automation', 'lifecycle', 'development', 'migration']:
     if name == 'automation':
         definitions, marker, _ = code.partition("if __name__ == '__main__':")
         assert marker
+        continue
     if name == 'lifecycle':
         code = definitions + code
     print('    static let ' + name + ' = ##"""\n' + code + '\n"""##')
