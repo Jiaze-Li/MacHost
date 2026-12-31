@@ -80,13 +80,12 @@ open "$HOME/Applications/MacHost.app"
 
 - **立刻生效**：锁好的文件夹能放进新文件和新子文件夹，放进去后不能删、不能改名、不能被同名文件替换。
 - **每天一次**：launchd 以系统身份把新内容改为归系统所有，之后内容也不能改。跳过一小时内变过的文件，留到下一次。
-- **每月一次**：重新读取归档和 Library 原件的内容算 SHA-256，和上次比较。另存一份带日期的手填信息副本，也和上次比较。有问题才发一条通知。
 
 ### 命令
 
 ```sh
 make .build/archive-lock
-sudo .build/archive-lock install --library 资料库 --copies 手填信息副本 归档文件夹…
+sudo .build/archive-lock install 归档文件夹…
 ```
 
 安装时先停下正在进行的导入，因为它会立即锁上已有内容，不等一小时。程序和清单放在 `/Library/ArchiveLock`，归系统所有。如果还没有 `/etc/pam.d/sudo_local`，会建一个，让 sudo 能用 Touch ID。然后在“系统设置 › 隐私与安全性 › 完全磁盘访问权限”里加入 `/Library/ArchiveLock/archive-lock`，否则后台任务读不到“下载”和网盘文件夹。重新安装后要重新加一次。
@@ -95,21 +94,10 @@ sudo .build/archive-lock install --library 资料库 --copies 手填信息副本
 /Library/ArchiveLock/archive-lock status              # 是否锁好
 /Library/ArchiveLock/archive-lock unlock 文件或文件夹   # 每次都重新确认
 sudo /Library/ArchiveLock/archive-lock lock --now     # 改完想马上锁上
-/Library/ArchiveLock/archive-lock compare             # 立即比对一次
 sudo /Library/ArchiveLock/archive-lock uninstall      # 停掉任务，文件全部还给你，删除工具
 ```
 
 Word、Excel 等应用保存时会先写临时文件再替换原文件。改这类文件要解锁它所在的文件夹，只解锁文件本身会保存失败。卸载和解锁会把文件权限统一为 0644，不恢复原来的权限位。
-
-### 比对结果
-
-每次在副本文件夹里新建一个带日期的文件夹。`结果.txt` 给人看，`基准.json` 是下次比较的依据，`Library/` 是手填信息的副本。
-
-- 原件指归档里的全部文件，以及 Library `storage/` 里除派生数据（`dst_`）以外的文件。丢失和内容变了只报一次。换了位置但内容相同只列出。读不到的会报出来，旧基准保留。
-- 手填信息指 `records/`、`_spinlab/`（可重画的 `raw_plots` 除外）和照片附件。SQLite 用自带的备份接口复制，并逐行核对。
-- 文件、数据库行或某个填过的字段没了，算问题。改成别的内容只列在“正常变化”里。
-- 每天 12:40 检查本月是否做过，没做才做，所以某天关机不会漏掉一个月。没有做完的那次（例如磁盘满了）不会成为基准，第二天重试。
-- 某个文件读不到或已损坏时会报出来，并沿用它上一份好的副本，其他内容照常比对。
 
 ### 不能保证的事
 
@@ -122,7 +110,7 @@ Word、Excel 等应用保存时会先写临时文件再替换原文件。改这�
 
 ### 测试
 
-`make test` 包含比对的全部测试，不需要管理员。`make test-lock` 会要一次授权，只用一个临时文件夹，不安装任何东西。完整的安装、自动任务和卸载只在 CI 的一次性机器上跑。
+`make test-lock` 会要一次授权，只用一个临时文件夹，不安装任何东西。完整的安装、自动任务和卸载只在 CI 的一次性机器上跑。
 
 ## 资源管理
 

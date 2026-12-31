@@ -41,7 +41,6 @@ test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian servi
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
-	$(TIMEOUT) 60 /usr/bin/python3 -I -B Tests/test_archive_compare.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_retire.py
 	$(TIMEOUT) 30 .build/tests
@@ -90,9 +89,9 @@ pressure-kit:
 	/bin/sh -n Tests/pressure.sh
 
 # The archive lock is a separate tool: root runs a copy of it, never this checkout.
-.build/archive-lock: ArchiveLock/Lock.swift ArchiveLock/Compare.swift ArchiveLock/main.swift Makefile
+.build/archive-lock: ArchiveLock/Lock.swift ArchiveLock/main.swift Makefile
 	mkdir -p .build
-	$(SWIFTC) ArchiveLock/Lock.swift ArchiveLock/Compare.swift ArchiveLock/main.swift -o $@
+	$(SWIFTC) ArchiveLock/Lock.swift ArchiveLock/main.swift -o $@
 
 # Asks for the administrator once, uses one temporary folder and installs nothing.
 .PHONY: test-lock

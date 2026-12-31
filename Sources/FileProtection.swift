@@ -20,7 +20,7 @@ struct LockedFolder: Identifiable {
 
     func refresh(list: String = Folders.installed) async {
         folders = await Task.detached(priority: .utility) {
-            ((try? Folders.load(list))?.locked ?? []).map { LockedFolder(path: $0, report: Lock.run([$0])) }
+            ((try? Folders.load(list)) ?? []).map { LockedFolder(path: $0, report: Lock.run([$0])) }
         }.value
         checkedAt = Date()
     }

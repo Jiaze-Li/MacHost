@@ -2,17 +2,12 @@ import Darwin
 import Foundation
 
 /// The folders this Mac keeps locked. Root owns the list; nothing else decides what is locked.
-struct Folders: Codable {
-    var archive: [String]
-    var library: String
-    var copies: String
-
+enum Folders {
     static let home = "/Library/ArchiveLock"
     static let installed = home + "/folders.json"
-    var locked: [String] { archive + [copies] }
 
-    static func load(_ path: String = installed) throws -> Folders {
-        try JSONDecoder().decode(Folders.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    static func load(_ path: String = installed) throws -> [String] {
+        try JSONDecoder().decode([String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
     }
 }
 
