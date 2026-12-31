@@ -105,7 +105,21 @@ enum ProtectionRows {
         let clients = [("Codex", ".codex/hooks.json"), ("Codex API", ".codex-api/hooks.json"),
                        ("Claude", ".claude/settings.json"), ("Gemini", ".gemini/settings.json"),
                        ("agy", ".gemini/config/hooks.json"), ("OpenCode", ".config/opencode/plugins/agent-guard/index.js")]
-        let wired = clients.filter { text(home.appending(path: $0.1)).contains("agent-guard/guard.py") }
+        // Only read the two shared configurations we know. Keep O_NOFOLLOW
+        // on the final file and never open a path supplied by an arbitrary link.
+        let shared = [".codex-api/hooks.json": ".codex/hooks.json",
+                      ".claude/settings.json": "dotfiles/claude/.claude/settings.json"]
+        func configuration(_ path: String) -> String {
+            let file = home.appending(path: path)
+            if let other = shared[path],
+               let link = try? FileManager.default.destinationOfSymbolicLink(atPath: file.path) {
+                let target = home.appending(path: other)
+                guard link == target.path || link == "../" + other else { return "" }
+                return text(target)
+            }
+            return text(file)
+        }
+        let wired = clients.filter { configuration($0.1).contains("agent-guard/guard.py") }
             .map { $0.0 }.joined(separator: "、")
         let fm = FileManager.default
         let hooks = ["guard.py", "desktop.py"].allSatisfy { fm.isReadableFile(atPath: root.appending(path: $0).path) }
