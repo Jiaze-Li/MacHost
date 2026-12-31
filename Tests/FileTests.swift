@@ -52,19 +52,50 @@ import SwiftUI
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
     func picker(in view: NSView) -> NSSegmentedControl? {
-        if let control = view as? NSSegmentedControl, control.segmentCount == 2 { return control }
+        if let control = view as? NSSegmentedControl, control.segmentCount == 3 { return control }
         for child in view.subviews {
             if let control = picker(in: child) { return control }
         }
         return nil
     }
-    guard let navigation = picker(in: host) else { fatalError("缺少页面选择器") }
+    guard let navigation = picker(in: host) else { fatalError("缺少包含资源管理的三段导航") }
     expect(model.showingFiles && navigation.selectedSegment == 0, "默认打开文件保护")
-    for index in [1, 0] {
+    for index in [1, 2, 0] {
         navigation.selectedSegment = index
         expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
-        expect(model.showingFiles == (index == 0), "概览与文件保护双向切换")
+        expect(model.section == [.files, .overview, .resources][index], "页面选择与资源管理切换")
     }
+    let inventory = home.appending(path: "skills.json")
+    let skillRoot = home.appending(path: "Skills")
+    let skillDir = skillRoot.appending(path: "sample")
+    try fm.createDirectory(at: skillDir, withIntermediateDirectories: true)
+    try Data("test".utf8).write(to: skillDir.appending(path: "SKILL.md"))
+    try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path]])
+        .write(to: inventory)
+    let resources = ResourceModel(policy: inventory.path)
+    await resources.refresh()
+    expect(resources.rows.count == 1 && resources.report?.enabled == nil, "预览不推断启用数")
+    resources.filter = .keep
+    expect(resources.rows.isEmpty, "没有保留候选")
+    resources.filter = .review
+    resources.query = "CLIENT"
+    expect(resources.rows.first?.name == "sample", "按入口搜索退役预览")
+    try fm.createSymbolicLink(at: skillRoot.appending(path: "broken"), withDestinationURL: home.appending(path: "gone"))
+    for _ in 0..<50 {
+        if resources.rows.count == 2 { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    resources.filter = .issues
+    expect(resources.rows.first?.status == "dangling", "新断链触发页面更新")
+    resources.filter = .all
+    let page = NSHostingView(rootView: ResourcePage(model: resources).frame(width: 860, height: 510).background(Color.white))
+    page.frame = CGRect(x: 0, y: 0, width: 860, height: 510)
+    page.layoutSubtreeIfNeeded()
+    let rendered = page.bitmapImageRepForCachingDisplay(in: page.bounds)!
+    page.cacheDisplay(in: page.bounds, to: rendered)
+    try rendered.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: ".build/resources.png"))
+    resources.stop()
     model.remove(source.path)
     expect(FileProtectionModel(defaults: defaults).watched.isEmpty && model.rules.count == 3, "取消关注保留规则")
     try Data("{}".utf8).write(to: policy)

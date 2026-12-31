@@ -6,6 +6,10 @@ enum Main {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "skill-catalog" where args.count == 1 || (args.count == 2 && args[1].hasPrefix("/")):
+            guard let reply = SkillCatalog.load(policy: args.dropFirst().first) else { exit(2) }
+            FileHandle.standardOutput.write(reply.data)
+            exit(reply.status)
         case "install-viewer" where args.count == 1 && getuid() != 0:
             guard Bundle.main.executableURL?.standardizedFileURL.path ==
                     URL(fileURLWithPath: ".build/machost").standardizedFileURL.path else { exit(64) }
@@ -139,6 +143,7 @@ enum Page: String, CaseIterable {
 }
 
 struct Dashboard: View {
+    @StateObject private var resources = ResourceModel()
     @StateObject private var model = Model()
     @StateObject private var files = FileProtectionModel()
     @Environment(\.scenePhase) var phase
@@ -166,7 +171,7 @@ struct Dashboard: View {
             HStack {
                 DashboardPicker(model: files)
                 Spacer()
-                if files.showingFiles {
+                if files.section == .resources { Text("技能管理 · 只读预览").foregroundStyle(.secondary) } else if files.showingFiles {
                     Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
                         .foregroundStyle(.secondary)
                 } else {
@@ -178,7 +183,7 @@ struct Dashboard: View {
                     }.keyboardShortcut("r").disabled(model.loading)
                 }
             }
-            if files.showingFiles {
+            if files.section == .resources { ResourcePage(model: resources) } else if files.showingFiles {
                 FileProtectionPage(model: files).task(id: phase) {
                     guard phase == .active else { return }
                     while !Task.isCancelled {

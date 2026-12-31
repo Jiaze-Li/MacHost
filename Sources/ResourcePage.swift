@@ -1,0 +1,224 @@
+import SwiftUI
+import CoreServices
+
+// The viewer and scheduled audit share one read-only inventory and restart cache.
+enum SkillCatalog {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+    static let policyPath = home.appendingPathComponent("dotfiles/machost/resources.json").path
+    static func load(policy: String? = nil, codex: Bool = false) -> SystemTool.Reply? {
+        let cache = home.appendingPathComponent("Library/Caches/MacHost/skill-catalog.json")
+        let fm = FileManager.default
+        var args = ["/usr/bin/python3", "-I", "-B", "-c", ResourceScript.code,
+                    policy ?? policyPath, "--catalog"]
+        if codex { args.append("--codex") }
+        var reply: SystemTool.Reply?
+        if policy == nil && fm.fileExists(atPath: cache.path) {
+            reply = SystemTool.run(args + [cache.path], timeout: 16)
+        }
+        if reply == nil || (reply?.status != 0 && !codex) {
+            reply = SystemTool.run(args, timeout: 16)
+        }
+        if let reply, reply.status == 0, policy == nil {
+            try? fm.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? reply.data.write(to: cache, options: .atomic)
+        }
+        return reply
+    }
+}
+
+struct ResourceReport: Decodable {
+    struct Skill: Decodable {
+        let name, target, source, status, proposal: String
+        let entries, disabled: [String]
+        let conflict: Bool
+    }
+    struct Entry: Decodable { let path: String; let lock_hint: String? }
+    let skills: [Skill]
+    let records: [String: Entry]
+    let definitions: Int
+    let enabled: Int?
+    let alerts, watch: [String]
+    let added, removed, changed: [String]?
+}
+
+private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
+
+@MainActor final class ResourceModel: ObservableObject {
+    enum Filter: String, CaseIterable {
+        case all = "全部", issues = "冲突或断链", keep = "拟保留", review = "退役预览", disabled = "已停用"
+    }
+    @Published var query = ""
+    @Published var filter = Filter.all
+    @Published var report: ResourceReport?
+    @Published var warning = ""
+    @Published var loading = false
+    private let policy: String?
+    private var stream: FSEventStreamRef?
+    private var observer: NSObjectProtocol?
+    private var direct = [DispatchSourceFileSystemObject]()
+    private var pending = false
+    private var stopped = false
+    init(policy: String? = nil) { self.policy = policy }
+
+    var rows: [ResourceReport.Skill] {
+        (report?.skills ?? []).filter { row in
+            switch filter {
+            case .issues: if !row.conflict && row.status != "dangling" { return false }
+            case .keep: if row.proposal != "keep" { return false }
+            case .review: if row.proposal == "keep" { return false }
+            case .disabled: if row.status != "disabled" { return false }
+            case .all: break
+            }
+            return query.isEmpty || ([row.name, row.source, row.target] + row.entries)
+                .contains { $0.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
+    func refresh(codex: Bool = false) async {
+        stopped = false
+        guard !loading else { pending = true; return }
+        loading = true
+        defer { loading = false }
+        var probe = codex
+        repeat {
+            pending = false
+            let request = probe
+            let reply = await Task.detached(priority: .utility) { [policy] in
+                SkillCatalog.load(policy: policy, codex: request)
+            }.value
+            if stopped { return }
+            guard let reply, reply.status == 0,
+                  let next = try? JSONDecoder().decode(ResourceReport.self, from: reply.data) else {
+                warning = "核对失败，已有清单可能过期。请检查资源配置和客户端后刷新。"
+                return
+            }
+            warning = ""
+            if stream == nil || report?.watch != next.watch { watch(next.watch) }
+            report = next
+            probe = false
+        } while pending
+    }
+
+    func stop() {
+        stopped = true
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        if let stream {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+        }
+        stream = nil
+        direct.forEach { $0.cancel() }
+        direct.removeAll()
+    }
+
+    private func watch(_ paths: [String]) {
+        stop()
+        stopped = false
+        let urls = paths + [policy ?? SkillCatalog.policyPath]
+        if let events = FSEventStreamCreate(nil, { _, _, _, _, _, _ in
+            NotificationCenter.default.post(name: inventoryChanged, object: nil)
+        }, nil, urls as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5,
+        FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot)) {
+            FSEventStreamSetDispatchQueue(events, .main)
+            if FSEventStreamStart(events) {
+                stream = events
+            } else {
+                FSEventStreamInvalidate(events)
+                FSEventStreamRelease(events)
+            }
+        }
+        // Restricted sessions can deny access to fseventsd. Watch top-level changes only.
+        if stream == nil {
+            for path in urls.prefix(64) {
+                let fd = open(path, O_EVTONLY | O_CLOEXEC)
+                guard fd >= 0 else { continue }
+                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd,
+                    eventMask: [.write, .delete, .rename, .revoke], queue: .main)
+                source.setCancelHandler { close(fd) }
+                source.setEventHandler { NotificationCenter.default.post(name: inventoryChanged, object: nil) }
+                direct.append(source)
+                source.resume()
+            }
+            warning = direct.count == urls.count ? "仅监听入口变化，子目录内容请手动刷新。" : "自动刷新受限，请手动刷新。"
+        }
+        observer = NotificationCenter.default.addObserver(forName: inventoryChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, !self.stopped else { return }
+                await self.refresh()
+            }
+        }
+    }
+}
+
+struct ResourcePage: View {
+    @ObservedObject var model: ResourceModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("技能与来源").font(.title2.bold())
+                Spacer()
+                if model.loading { ProgressView().controlSize(.small) }
+                Button("刷新", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                Button("核对 Codex") { Task { await model.refresh(codex: true) } }.buttonStyle(.borderedProminent)
+            }.disabled(model.loading)
+            if !model.warning.isEmpty { Text(model.warning).foregroundStyle(.orange) }
+            if let report = model.report {
+                HStack {
+                    Text("入口文件 \(report.definitions)   ·   断链 \(report.skills.filter { $0.status == "dangling" }.count)")
+                    Spacer()
+                    Text("Codex 启用 " + (report.enabled.map(String.init) ?? "未核对") + "   ·   全局上限 18")
+                        .foregroundStyle((report.enabled ?? 0) > 18 ? Color.red : Color.primary)
+                }.monospacedDigit()
+                Text("跨客户端启用总数仍待核实。按名称预览，插件可能包含多项技能，未执行停用或删除。")
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Picker("筛选", selection: $model.filter) {
+                        ForEach(ResourceModel.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented).labelsHidden()
+                    TextField("搜索技能、来源或路径", text: $model.query).textFieldStyle(.roundedBorder).frame(width: 215)
+                }
+                let rows = model.rows
+                Text("显示 \(rows.count) / \(report.skills.count) 项（合并共享链接）").foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(rows, id: \.target) { row in
+                            DisclosureGroup {
+                                ForEach(row.entries, id: \.self) { key in
+                                    if let entry = report.records[key] {
+                                        Text(key + (row.disabled.contains(key) ? " · 已停用" : "") + "   " + entry.path)
+                                        if let hint = entry.lock_hint { Text("安装记录 · " + hint) }
+                                    }
+                                }
+                                Text(row.target).textSelection(.enabled)
+                                Button("在访达中显示") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: row.target)])
+                                }
+                            } label: {
+                                HStack {
+                                    Text(row.name).fontWeight(.medium)
+                                    if row.conflict { Text("同名异版").foregroundStyle(.orange) }
+                                    Text(row.entries.first?.components(separatedBy: "/").first ?? row.source).foregroundStyle(.secondary)
+                                    if row.entries.count > 1 { Text("共享 ×\(row.entries.count)") }
+                                    Spacer()
+                                    Text(row.proposal == "keep" ? "拟保留" : "待评估").foregroundStyle(.secondary)
+                                    Text(["active":"Codex 启用","unknown":"未核实","disabled":"已停用","dangling":"断链","unmapped":"未登记启用"][row.status] ?? "未核实")
+                                }.padding(.vertical, 4)
+                            }
+                            Divider()
+                        }
+                    }.padding(10)
+                }.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                DisclosureGroup("上次对比与提示") {
+                    ScrollView {
+                        Text((report.alerts + (report.added ?? []).map { "+ " + $0 } +
+                              (report.changed ?? []).map { "~ " + $0 } + (report.removed ?? []).map { "− " + $0 })
+                             .joined(separator: "\n")).textSelection(.enabled)
+                    }.frame(maxHeight: 90)
+                }
+            }
+            Spacer(minLength: 0)
+        }.task { await model.refresh() }.onDisappear { model.stop() }
+    }
+}
