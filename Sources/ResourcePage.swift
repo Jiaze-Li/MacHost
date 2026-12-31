@@ -57,6 +57,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     private var observer: NSObjectProtocol?
     private var direct = [DispatchSourceFileSystemObject]()
     private var pending = false
+    private var pendingProbe = false
     private var stopped = false
     init(policy: String? = nil) { self.policy = policy }
 
@@ -76,31 +77,43 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
 
     func refresh(codex: Bool = false) async {
         stopped = false
+        pendingProbe = pendingProbe || codex
         guard !loading else { pending = true; return }
         loading = true
         defer { loading = false }
-        var probe = codex
         repeat {
             pending = false
-            let request = probe
+            let request = pendingProbe
+            pendingProbe = false
             let reply = await Task.detached(priority: .utility) { [policy] in
                 SkillCatalog.load(policy: policy, codex: request)
             }.value
             if stopped { return }
             guard let reply, reply.status == 0,
                   let next = try? JSONDecoder().decode(ResourceReport.self, from: reply.data) else {
-                warning = "核对失败，已有清单可能过期。请检查资源配置和客户端后刷新。"
+                if !FileManager.default.fileExists(atPath: policy ?? SkillCatalog.policyPath) {
+                    watch(nil)
+                    warning = "资源配置缺失，清单可能过期。恢复配置后可手动刷新。"
+                } else {
+                    warning = "核对失败，已有清单可能过期。请检查资源配置和客户端后刷新。"
+                }
+                if pending { continue }
                 return
             }
+            let retry = !warning.isEmpty
             warning = ""
-            if stream == nil || report?.watch != next.watch { watch(next.watch) }
+            if retry || stream == nil || report?.watch != next.watch { watch(next.watch) }
             report = next
-            probe = false
         } while pending
     }
 
     func stop() {
         stopped = true
+        pendingProbe = false
+        cancelWatch()
+    }
+
+    private func cancelWatch() {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         if let stream {
@@ -113,10 +126,10 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
         direct.removeAll()
     }
 
-    private func watch(_ paths: [String]) {
-        stop()
-        stopped = false
-        let urls = paths + [policy ?? SkillCatalog.policyPath]
+    private func watch(_ paths: [String]?) {
+        cancelWatch()
+        let file = policy ?? SkillCatalog.policyPath
+        let urls = paths.map { $0 + [file] } ?? [URL(fileURLWithPath: file).deletingLastPathComponent().path]
         if let events = FSEventStreamCreate(nil, { _, _, _, _, _, _ in
             NotificationCenter.default.post(name: inventoryChanged, object: nil)
         }, nil, urls as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.5,
@@ -142,6 +155,10 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
                 source.resume()
             }
             warning = direct.count == urls.count ? "仅监听入口变化，子目录内容请手动刷新。" : "自动刷新受限，请手动刷新。"
+        }
+        guard stream != nil || !direct.isEmpty else {
+            warning = "没有可监听的入口，请恢复配置后手动刷新。"
+            return
         }
         observer = NotificationCenter.default.addObserver(forName: inventoryChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in

@@ -70,10 +70,16 @@ import SwiftUI
     let skillDir = skillRoot.appending(path: "sample")
     try fm.createDirectory(at: skillDir, withIntermediateDirectories: true)
     try Data("test".utf8).write(to: skillDir.appending(path: "SKILL.md"))
-    try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path]])
-        .write(to: inventory)
     let resources = ResourceModel(policy: inventory.path)
     await resources.refresh()
+    expect(!resources.warning.isEmpty && resources.report == nil, "配置缺失不能显示成功")
+    try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path]])
+        .write(to: inventory)
+    for _ in 0..<50 {
+        if resources.report != nil { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    expect(resources.report != nil, "配置恢复后从父目录事件重新加载")
     expect(resources.rows.count == 1 && resources.report?.enabled == nil, "预览不推断启用数")
     resources.filter = .keep
     expect(resources.rows.isEmpty, "没有保留候选")
