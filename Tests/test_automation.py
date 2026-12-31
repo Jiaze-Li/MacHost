@@ -43,6 +43,7 @@ class Automation(unittest.TestCase):
         row = next((r for r in result['rows'] if r.get('label') == self.label), None)
         self.assertIsNotNone(row)
         self.assertIn('每 900 秒', row['detail'])
+        self.assertIn('业务结果待核实', row['result'])
         self.assertIn('配置脚本 · ~/dotfiles/mac-scripts/clean-build-cache.sh', row['detail'])
         self.assertIn('正本一致', row['detail'])
         self.assertIn('退出码 0', row['detail'])
@@ -165,6 +166,119 @@ class Automation(unittest.TestCase):
             self.assertIn('文件待核实', current()['detail'])
             script.symlink_to(self.script)
             self.assertIn('文件待核实', current()['detail'])
+
+    @patch('subprocess.run')
+    def test_disabled_override_is_not_a_failed_run(self, run):
+        from subprocess import CompletedProcess
+        def reply(args, **kwargs):
+            if args[1] == 'print-disabled':
+                return CompletedProcess(args, 0, f'  "{self.label}" => disabled\n')
+            return CompletedProcess(args, 113, '', f'Could not find service "{self.label}" in domain')
+        run.side_effect = reply
+        self.assertEqual(collect(self.home)['rows'][0]['state'], '已禁用')
+        run.side_effect = None
+        run.return_value.returncode = 0
+        run.return_value.stdout = f'\tpath = {self.installed}\n\tlast exit code = 1\n'
+        self.assertEqual(collect(self.home)['rows'][0]['state'], '上次退出异常')
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_node_entry_and_missing_dependencies(self, _):
+        node = self.home / 'bin/node'
+        node.parent.mkdir()
+        node.symlink_to('/bin/false')
+        script = self.home / 'sync.js'
+        script.touch()
+        self.job.update(ProgramArguments=[str(node), str(script), 'sensitive'])
+        self.installed.write_bytes(plistlib.dumps(self.job))
+        def current():
+            return collect(self.home)['rows'][0]
+        self.assertIn('~/sync.js', current()['detail'])
+        self.assertIn('解释器 · ~/bin/node', current()['detail'])
+        self.assertNotIn('sensitive', str(current()))
+        script.unlink()
+        self.assertIn('脚本缺失', current()['state'])
+        script.touch()
+        node.unlink()
+        self.assertIn('解释器失效', current()['state'])
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_shared_hooks_keep_each_event_without_exposing_commands(self, _):
+        guard = self.home / '.local/share/agent-guard/guard.py'
+        backup = self.home / 'dotfiles/workspace-tidy/backups.py'
+        for script in (guard, backup):
+            script.parent.mkdir(parents=True)
+            script.touch()
+        for directory, file, before in [('.codex','hooks.json','PreToolUse'),
+                                        ('.claude','settings.json','PreToolUse'),
+                                        ('.gemini','settings.json','BeforeTool')]:
+            config = self.home / directory / file
+            config.parent.mkdir()
+            cmd = f"/bin/sh -c 'exec /usr/bin/python3 -I -B \"$0\" client' {backup}"
+            first = dict(command=f'/usr/bin/python3 -I {guard} hidden-value')
+            hooks = {before: [dict(hooks=[first, dict(command=cmd)])]}
+            if before == 'PreToolUse':
+                hooks['Stop'] = [dict(hooks=[dict(command=cmd)])]
+            config.write_text(json.dumps(dict(hooks=hooks)))
+        result = collect(self.home)
+        rows = [r for r in result['rows'] if r['group']=='AI Hooks']
+        self.assertEqual(len(rows), 2)
+        for script, count in [(guard, 3), (backup, 5)]:
+            row = next(r for r in rows if script.name in r['detail'])
+            self.assertIn(f'{count} 个入口', row['trigger'])
+            for client in ['Claude','Codex','Gemini']:
+                self.assertIn(client, row['trigger'])
+            self.assertNotIn('label', row)
+            self.assertEqual(row['state'], '已配置')
+        self.assertNotIn('hidden-value', str(result))
+        self.assertNotIn(backup.name,[r['title'] for r in result['rows']])
+        config.write_text('{')
+        self.assertTrue(collect(self.home)['warnings'])
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_feature_names_and_related_manual_control(self, _):
+        for label in ('com.jack.spinlab-update', 'com.jack.spinlab-closeout',
+                      'com.user.autoeject-idle-disks'):
+            (self.agents / (label + '.plist')).write_bytes(plistlib.dumps(dict(self.job, Label=label)))
+        notes = {'desktop.eject':dict(manual=True, name='磁盘设置'),
+                 'com.user.autoeject-idle-disks':dict(name='磁盘服务')}
+        rows = {r['title']:r for r in collect(self.home, notes)['rows']}
+        self.assertIn('SpinLab 应用更新', rows)
+        self.assertIn('SpinLab 仓库同步与收尾', rows)
+        self.assertIn('磁盘设置', rows['磁盘服务']['detail'])
+        self.assertIn('磁盘服务', rows['磁盘设置']['detail'])
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_commands_and_dangling_link(self, _):
+        folder = self.home / 'bin'
+        folder.mkdir()
+        alias = folder / 'demo'
+        alias.symlink_to(self.script)
+        tool = folder / 'standalone'
+        tool.write_text('#!/bin/sh\nexit 1')
+        tool.chmod(0o700)
+        def commands():
+            return [r for r in collect(self.home)['rows'] if r['group']=='个人命令']
+        self.assertEqual([r['title'] for r in commands()], ['standalone'])
+        self.assertIn('~/bin/demo', str(collect(self.home)))
+        self.script.unlink()
+        self.assertIn('链接断开', [r['state'] for r in commands()])
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_desktop_control_matches_only_verified_link(self, _):
+        desktop = self.home / 'Desktop'
+        desktop.mkdir()
+        target = self.folder.parent / 'desktop/外接盘自动弹出管理.command'
+        target.parent.mkdir()
+        target.touch()
+        link = desktop / target.name
+        link.symlink_to(target)
+        notes = {'desktop.eject':dict(manual=True, name='磁盘设置')}
+        def check():
+            return next(r for r in collect(self.home, notes)['rows'] if r['title']=='磁盘设置')
+        self.assertIn('~/Desktop/', check()['detail'])
+        self.assertEqual(check()['state'], '入口已核实')
+        link.unlink()
+        self.assertEqual(check()['state'], '仅登记')
 
     def test_literal_script_only(self):
         detail = module['_script_detail']

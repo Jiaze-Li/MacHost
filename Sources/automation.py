@@ -114,7 +114,7 @@ def _script_path(home, job):
         if not match:
             return None
         target = str(home) + match[1][5:]
-    elif name in ('python', 'python3', 'bash', 'sh', 'zsh'):
+    elif name in ('python', 'python3', 'bash', 'sh', 'zsh', 'node'):
         operands = iter(args[1:])
         target = next(operands, '')
         if name.startswith('python'):
@@ -122,9 +122,34 @@ def _script_path(home, job):
                 target = next(operands, '')
     path = Path(target)
     if (not target.isprintable() or len(target) > 1024 or '..' in path.parts
-            or home not in path.parents or path.suffix not in ('.py', '.sh', '.zsh', '.command')):
+            or home not in path.parents or path.suffix not in ('.py', '.sh', '.zsh', '.command', '.js', '.mjs', '.cjs')):
         return None
     return path
+
+
+def _display(home, path):
+    return '~/' + str(path.relative_to(home)) if home in path.parents else str(path)
+
+
+def _health(home, path, interpreter):
+    lines, issues = [], []
+    for target, problem in [(path, '脚本缺失'), (interpreter, '解释器失效')]:
+        if not target:
+            continue
+        if target == interpreter:
+            lines.append('解释器 · ' + _display(home, target))
+        if not target.is_absolute():
+            issues.append('路径待核实')
+            continue
+        try:
+            info = target.stat()
+            if not stat.S_ISREG(info.st_mode) or (target == interpreter and not os.access(target, os.X_OK)):
+                issues.append(problem)
+        except (FileNotFoundError, NotADirectoryError):
+            issues.append(problem)
+        except OSError:
+            issues.append('路径待核实')
+    return lines, issues
 
 
 def _script_detail(home, job):
@@ -143,6 +168,17 @@ def _script_detail(home, job):
     return detail + ' · 文件待核实'
 
 
+def _disabled():
+    try:
+        reply = subprocess.run(['/bin/launchctl', 'print-disabled', f'gui/{os.getuid()}'],
+                               capture_output=True, timeout=1, text=True, errors='replace')
+        if not reply.returncode:
+            return set(re.findall(r'^\s*"([\w.-]+)"\s*=>\s*disabled\s*$', reply.stdout, re.M))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return set()
+
+
 def _status(path, label, deadline):
     unknown = ('待核实', '退出码未知')
     if time.monotonic() >= deadline:
@@ -159,7 +195,8 @@ def _status(path, label, deadline):
         return unknown
     code = re.search(r'^\tlast exit code = (-?\d+)$', reply.stdout, re.M)
     running = '\tstate = running' in reply.stdout.splitlines()
-    return ('运行中' if running else '已加载', '上次退出码 ' + code[1] if code else '退出码未知')
+    state = '运行中' if running else '上次退出异常' if code and int(code[1]) else '已加载'
+    return (state, '上次退出码 ' + code[1] if code else '退出码未知')
 
 
 def _notes(home, warnings):
@@ -206,22 +243,127 @@ def _evidence(home, label):
     return '业务结果待核实'
 
 
-def collect(home, notes=None):
+HOOKS = {
+    '.claude/settings.json': 'Claude', '.claude/settings.local.json': 'Claude 本地',
+    '.codex/hooks.json': 'Codex', '.gemini/settings.json': 'Gemini',
+}
+HOOK_NAMES = {
+    '~/dotfiles/workspace-tidy/backups.py': 'AI 遗留备份管理',
+    '~/.local/share/agent-guard/guard.py': 'AI 命令资源保护',
+    '~/.local/share/agent-guard/desktop.py': 'AI 桌面操作保护',
+    '~/.claude/hooks/spinlab_desktop_build.sh': 'SpinLab 桌面构建（需显式启用）',
+}
+
+
+def _hook_target(home, command):
+    import shlex
+    if not isinstance(command, str) or len(command) > 4096 or not command.isprintable():
+        return None
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return None
+    if not args:
+        return None
+    interpreter = None
+    if args[:2] == ['/bin/sh', '-c'] and len(args) == 4:
+        # The backup wrapper passes its script as $0. Never execute shell text.
+        if not re.search(r'(?:^|;\s*)exec /usr/bin/python3 (?:-[IBuE]+ )*"\$0"(?: [\w-]+)?$', args[2]):
+            return None
+        interpreter, target = Path('/usr/bin/python3'), args[3]
+    elif Path(args[0]).name in ('python3', 'python', 'node', 'sh', 'bash', 'zsh'):
+        interpreter = Path(args[0])
+        target = next((a for a in args[1:] if not re.fullmatch('-[IBuE]+', a)), '')
+    else:
+        target = args[0]
+    path = home / target[2:] if target.startswith('~/') else Path(target)
+    if (home not in path.parents or '..' in path.parts or len(target) > 1024
+            or re.search(r'[$`;&|<>()*?]', target) or path.suffix not in ('.py','.js','.sh','.zsh','.mjs','.cjs')):
+        return None
+    return path, interpreter
+
+
+def _hook_entries(home, config):
+    path = home / config
+    try:
+        target = path.resolve(strict=True)
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise
+        return
+    if home not in target.parents or target.stat().st_dev != home.stat().st_dev:
+        raise ValueError()
+    data = json.loads(_read(target))
+    if not isinstance(data, dict) or not isinstance(data.get('hooks', {}), dict):
+        raise ValueError()
+    for event, groups in data.get('hooks', {}).items():
+        if not re.fullmatch('[A-Za-z]{1,48}', event) or not isinstance(groups, list):
+            raise ValueError()
+        for group in groups:
+            if not isinstance(group, dict) or not isinstance(group.get('hooks'), list):
+                raise ValueError()
+            for hook in group['hooks']:
+                if not isinstance(hook, dict):
+                    raise ValueError()
+                yield event, _hook_target(home, hook.get('command'))
+
+
+def _hooks(home, rows, warnings, track):
+    found = {}
+    for config, client in HOOKS.items():
+        try:
+            for i, (event, target) in enumerate(_hook_entries(home, config)):
+                if i >= 128:
+                    raise ValueError()
+                if not target:
+                    warnings.append(client + ' · ' + event + ' 有入口无法解析')
+                    continue
+                path, interpreter = target
+                found.setdefault(path, []).append((client, event, interpreter, config))
+        except ERRORS:
+            warnings.append(client + ' Hook 配置检查不完整')
+    for path, entries in found.items():
+        rel = _display(home, path)
+        row = next((r for r in rows if r['group'] == '脚本正本' and r['scriptPath'] == rel), None)
+        if row is None:
+            row = dict(detail=rel)
+            rows.append(row)
+        details, issues = [row['detail']], set()
+        for client, event, interpreter, config in entries:
+            lines, problems = _health(home, path, interpreter)
+            issues.update(problems)
+            details.append(' · '.join([client, event, '~/' + config] + lines))
+        if track:
+            track('Hook/' + rel, HOOK_NAMES.get(rel, path.name), '\n'.join(sorted(details[1:])).encode())
+        row['scriptPath'] = rel
+        clients = '、'.join(dict.fromkeys(e[0] for e in entries))
+        row.update(group='AI Hooks', title=HOOK_NAMES.get(rel, path.name),
+                   trigger=f'{len(entries)} 个入口 · {clients}', detail='\n'.join(details),
+                   state='、'.join(sorted(issues)) or '已配置', result='实际执行待核实')
+
+
+def collect(home, notes=None, track=None):
     rows, warnings = [], []
     if notes is None:
         notes = _notes(home, warnings)
+    disabled = _disabled()
     deadline = time.monotonic() + 6
     jobs = []
     try:
         jobs.extend(_jobs(home))
     except ERRORS:
         warnings.append('启动目录检查不完整，停用与退役操作受限')
+    disk = None
     for path, job in jobs:
         label = job['Label']
         if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,150}', label):
             warnings.append('跳过无效标签')
             continue
-        note = notes.get(label, {})
+        note = notes.get(label, {
+            'com.jack.spinlab-update': dict(name='SpinLab 应用更新', purpose='检查并安装符合条件的发布版本'),
+            'com.jack.spinlab-closeout': dict(name='SpinLab 仓库同步与收尾', purpose='同步主分支，检查已合并的工作树'),
+            'local.machost.tart-pressure': dict(name='隔离压力测试', purpose='检查隔离测试请求'),
+        }.get(label, {}))
         source = '正本待核实'
         if label in SOURCES:
             rel = SOURCES[label] + '/' + label + '.plist'
@@ -232,21 +374,34 @@ def collect(home, notes=None):
             except ERRORS:
                 pass
         state, code = _status(path, label, deadline)
+        if track:
+            track('启动项/' + path.name, _text(note, 'name', label), plistlib.dumps(job, fmt=plistlib.FMT_BINARY))
+        if label in disabled:
+            state = '已禁用' if state == '未加载' else '已禁用 · ' + state
         detail = [_text(note, 'purpose', '用途待核实'), label + ' · ' + _trigger(job),
                   '~/' + str(path.relative_to(home)), source, code + ' · ' + _evidence(home, label)]
         script = _script_detail(home, job)
         if script:
             detail.insert(2, script)
+            args = job.get('ProgramArguments', [])
+            program = Path(job.get('Program', args[0] if args else ''))
+            target = _script_path(home, job)
+            lines, issues = _health(home, target, program if program != target else None)
+            detail[3:3] = lines
+            if issues:
+                state += ' · ' + '、'.join(issues)
         row = dict(group='用户启动项', title=_text(note, 'name', label), state=state, bytes=None,
                    trigger=_trigger(job), result=detail[-1], purpose=detail[0])
         if script:
-            row['scriptPath'] = '~/' + str(_script_path(home, job).relative_to(home))
+            row['scriptPath'] = _display(home, target)
         if managed(home, label):
             row['label'] = label
             detail.append('退役前先停用并核实依赖，保留正本')
         else:
             detail.append('只读 · 请通过原安装工具管理')
         row['detail'] = '\n'.join(detail)
+        if label == 'com.user.autoeject-idle-disks':
+            disk = row
         rows.append(row)
     for label, note in notes.items():
         if note.get('manual') is True or note.get('scriptOnly') is True:
@@ -255,11 +410,69 @@ def collect(home, notes=None):
                              trigger='手动' if note.get('manual') else '待核实',
                              purpose=_text(note, 'purpose', '用途待核实'), result='运行结果待核实',
                              detail=_text(note, 'purpose', '用途待核实') + '\n入口与运行结果待核实'))
+            if label == 'desktop.eject' and note.get('manual'):
+                _desktop_control(home, rows[-1])
+            if label == 'desktop.eject' and disk and note.get('manual'):
+                disk['detail'] += '\n关联手动工具 · ' + rows[-1]['title']
+                rows[-1]['detail'] += '\n关联后台服务 · ' + disk['title']
     try:
         _scripts(home, jobs, rows, warnings)
     except ERRORS:
         warnings.append('脚本检查不完整，请核实 dotfiles 目录')
+    _hooks(home, rows, warnings, track)
+    for folder in (home / 'bin', home / '.local/bin'):
+        try:
+            if folder.exists():
+                _commands(home, folder, rows, track)
+        except ERRORS:
+            warnings.append(_display(home, folder) + ' 命令检查不完整')
     return dict(rows=rows, warnings=warnings)
+
+
+def _desktop_control(home, row):
+    name = '外接盘自动弹出管理.command'
+    script = home / 'dotfiles/mac-scripts/desktop' / name
+    link = home / 'Desktop' / name
+    try:
+        if (link.is_symlink() and link.resolve(strict=True) == script.resolve(strict=True)
+                and script.parent.resolve() == _root(home) / 'mac-scripts/desktop'
+                and not script.is_symlink() and script.is_file()):
+            row.update(state='入口已核实', scriptPath=_display(home, script),
+                       detail=row['purpose'] + '\n' + _display(home, link))
+    except ERRORS:
+        pass
+
+
+def _commands(home, folder, rows, track):
+    if folder.resolve(strict=True) != folder:
+        raise ValueError()
+    indexed = {(home / r['scriptPath'][2:]).resolve(): r for r in rows
+               if r['group'] in ('脚本正本', 'AI Hooks')}
+    for path in _entries(folder, 128):
+        rel = _display(home, path)
+        try:
+            target = path.resolve(strict=True)
+            if home not in target.parents or not target.is_file():
+                continue
+            linked = indexed.get(target)
+            if linked:
+                if track:
+                    track(rel, path.name, os.fsencode(target))
+                linked['detail'] += '\n命令链接 · ' + rel
+                if linked['group'] == '脚本正本':
+                    linked['state'] = '有入口线索'
+                continue
+            if target.stat().st_size > 262144 or not _read(target).startswith(b'#!'):
+                continue
+            state = '可执行' if os.access(target, os.X_OK) else '无执行权限'
+        except FileNotFoundError:
+            state = '链接断开'
+        except ERRORS:
+            state = '待核实'
+        if track:
+            track(rel, path.name, os.fsencode(target) if state in ('可执行', '无执行权限') else state.encode())
+        rows.append(dict(group='个人命令', title=path.name, detail=rel,
+                         trigger='手动', state=state, result='实际执行待核实'))
 
 
 def _entries(folder, limit):
@@ -292,15 +505,8 @@ def _scripts(home, jobs, rows, warnings):
                     scripts[path] = content
             except ERRORS:
                 warnings.append('未读取脚本 ' + path.name)
-    aliases = {}
-    tools = home / '.local/bin'
-    if tools.exists() and tools.resolve(strict=True) == tools:
-        for path in _entries(tools, 128):
-            if path.is_symlink():
-                aliases.setdefault(path.resolve(), []).append('~/.local/bin/' + path.name)
     for path, content in scripts.items():
         rel = '~/dotfiles/' + str(path.relative_to(root))
-        links = aliases.get(path, [])
         callers = [p.name for p, text in scripts.items() if p != path and path.name.encode() in text]
         calls = [p.name for p in scripts if p != path and p.name.encode() in content]
         refs = []
@@ -311,12 +517,12 @@ def _scripts(home, jobs, rows, warnings):
                     isinstance(v, str) and path.name in v for v in values):
                 refs.append(job['Label'])
         detail = [rel]
-        for title, items in [('命令链接', links), ('启动项提及', refs), ('脚本提及', callers), ('可能调用', calls)]:
+        for title, items in [('启动项提及', refs), ('脚本提及', callers), ('可能调用', calls)]:
             if items:
                 detail.append(title + ' · ' + '、'.join(sorted(items)[:10]))
         detail.append('按文件名提示，退役前须复核引用、停用入口并留存正本')
         rows.append(dict(group='脚本正本', title=path.name, scriptPath=rel, detail='\n'.join(detail),
-                         state='有入口线索' if links or refs or callers else '入口待核实', bytes=None))
+                         state='有入口线索' if refs or callers else '入口待核实', bytes=None))
 
 
 if __name__ == '__main__':

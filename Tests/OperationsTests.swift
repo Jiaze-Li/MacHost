@@ -24,6 +24,10 @@ func testOperations() throws {
         expect(scripts.visible(group: "", search: term, differences: false).count == 1, "脚本管理可筛选 " + term)
     }
     expect(scripts.visible(group: "", search: "sample", differences: false).isEmpty, "操作令牌不参与搜索")
+    let check = Operations(rows: [entry("停用", "", "已禁用"), entry("同步", "", "已加载 · 脚本缺失"),
+                                  entry("清理", "", "上次退出异常"), entry("备份", "", "链接断开")], warnings: [])
+    expect(check.visible(group: "需要关注", search: "", differences: false).map(\.title) == ["同步", "清理", "备份"],
+           "脚本异常可筛选，明确禁用本身不算错误")
     var bad = old
     bad.rows.append(entry("same"))
     expect((try? new.compare(bad)) == nil, "重复标识不可静默覆盖")
