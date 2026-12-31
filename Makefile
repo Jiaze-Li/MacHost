@@ -40,12 +40,14 @@ sync:
 	mkdir -p .build
 	/usr/bin/python3 -I -B Sources/embed_operations.py > $@
 
-test: test-guards .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
+test: .build/test-freeze test-guards .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) -k 2 60 /bin/sh Tests/update.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
+	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_freeze.py
+	$(TIMEOUT) 15 .build/test-freeze
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_files.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
 	$(TIMEOUT) 240 /usr/bin/python3 -I -B Tests/test_traces.py
@@ -109,9 +111,9 @@ pressure-kit:
 	/bin/sh -n Tests/runaway.sh
 
 # The archive lock is a separate tool: root runs a copy of it, never this checkout.
-.build/archive-lock: ArchiveLock/Lock.swift ArchiveLock/main.swift Makefile
+.build/archive-lock: ArchiveLock/Lock.swift ArchiveLock/Freeze.swift ArchiveLock/FrozenRoot.swift ArchiveLock/FreezeSocket.swift ArchiveLock/main.swift Makefile
 	mkdir -p .build
-	$(SWIFTC) ArchiveLock/Lock.swift ArchiveLock/main.swift -o $@
+	$(SWIFTC) ArchiveLock/Lock.swift ArchiveLock/Freeze.swift ArchiveLock/FrozenRoot.swift ArchiveLock/FreezeSocket.swift ArchiveLock/main.swift -o $@
 
 # Asks for the administrator once, uses one temporary folder and installs nothing.
 .PHONY: test-lock
@@ -132,3 +134,7 @@ test-guards: .build/DesktopGuard .build/session
 .build/session: Tests/headless.c
 	mkdir -p .build
 	$(TIMEOUT) 30 /usr/bin/clang -framework CoreGraphics $< -o $@
+
+.build/test-freeze: Tests/FreezeStore.swift ArchiveLock/Lock.swift ArchiveLock/Freeze.swift ArchiveLock/FrozenRoot.swift ArchiveLock/FreezeSocket.swift Makefile
+	mkdir -p .build
+	$(SWIFTC) -parse-as-library Tests/FreezeStore.swift ArchiveLock/Lock.swift ArchiveLock/Freeze.swift ArchiveLock/FrozenRoot.swift ArchiveLock/FreezeSocket.swift -o $@

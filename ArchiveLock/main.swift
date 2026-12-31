@@ -2,6 +2,9 @@ import Darwin
 import Foundation
 
 let usage = """
+sudo archive-lock register-freeze 新目录  独立登记只追加目录
+archive-lock freeze 目录             依次封存标准输入 JSON 数组中的文件
+archive-lock verify 目录             核对已登记的目录身份和权限
 archive-lock status                看归档是否锁好
 archive-lock unlock 文件或文件夹…    解锁，每次都要 Touch ID 或密码。改完由下一次自动处理重新锁上
 sudo archive-lock lock --now       立即锁上，不等每天的自动处理
@@ -37,6 +40,44 @@ func write(_ data: Data, _ path: String, _ mode: mode_t) throws {
     guard chown(path, 0, 0) == 0, chmod(path, mode) == 0 else { throw Failure.system(path) }
 }
 
+func installExecutable() throws {
+    var size = UInt32(PATH_MAX), buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    guard _NSGetExecutablePath(&buffer, &size) == 0 else { throw Failure("找不到自己的位置") }
+    let program = try Data(contentsOf: URL(fileURLWithPath: String(cString: buffer)))
+    try FileManager.default.createDirectory(atPath: Folders.home, withIntermediateDirectories: true)
+    guard chown(Folders.home, 0, 0) == 0, chmod(Folders.home, 0o755) == 0 else { throw Failure.system(Folders.home) }
+    try write(program, tool, 0o755)
+}
+
+func registerFrozen(_ path: String) throws {
+    try needRoot()
+    guard user != 0 else { throw Failure("请用普通账户通过 sudo 运行") }
+    if mkdir(Folders.home, 0o755) != 0 && errno != EEXIST { throw Failure.system(Folders.home) }
+    let home = open(Folders.home, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+    guard home >= 0 else { throw FrozenRoot.mismatch }
+    defer { close(home) }
+    var info = stat()
+    guard fstat(home, &info) == 0, info.st_uid == 0, info.st_mode == S_IFDIR | 0o755, Lock.rule(home) == nil,
+          flock(home, LOCK_EX | LOCK_NB) == 0 else { throw FrozenRoot.mismatch }
+    var roots = try FrozenRoot.load()
+    if let existing = roots.first(where: { $0.path == path }) {
+        guard existing.uid == user else { throw FrozenRoot.mismatch }
+        try existing.verify()
+    } else {
+        let archived = FileManager.default.fileExists(atPath: Folders.installed) ? try Folders.load() : []
+        try FrozenRoot.disjoint([path], roots.map(\.path) + archived + [Folders.home])
+        roots.append(try FrozenRoot.create(path, uid: user))
+        try write(JSONEncoder().encode(roots), Freeze.registry, 0o644)
+    }
+    try installExecutable()
+    let plist: [String: Any] = [
+        "Label": FrozenRoot.label, "ProgramArguments": [tool, "freeze-service"], "KeepAlive": true,
+        "ProcessType": "Background", "StandardErrorPath": Folders.home + "/freeze.log"]
+    try write(PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0), FrozenRoot.job, 0o644)
+    launch("/bin/launchctl", "bootout", "system/" + FrozenRoot.label)
+    guard launch("/bin/launchctl", "bootstrap", "system", FrozenRoot.job) == 0 else { throw Failure("冻结服务没有装上") }
+}
+
 func install(_ folders: [String]) throws {
     guard user != 0, let home = getpwuid(user).map({ String(cString: $0.pointee.pw_dir) }) else { throw Failure("请用普通账户通过 sudo 运行") }
     for path in folders {
@@ -47,12 +88,8 @@ func install(_ folders: [String]) throws {
         }
         guard !(home + "/").hasPrefix(path + "/") else { throw Failure("不能锁整个个人文件夹：" + path) }
     }
-    var size = UInt32(PATH_MAX), buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
-    guard _NSGetExecutablePath(&buffer, &size) == 0 else { throw Failure("找不到自己的位置") }
-    let program = try Data(contentsOf: URL(fileURLWithPath: String(cString: buffer)))
-    try FileManager.default.createDirectory(atPath: Folders.home, withIntermediateDirectories: true)
-    guard chown(Folders.home, 0, 0) == 0, chmod(Folders.home, 0o755) == 0 else { throw Failure.system(Folders.home) }
-    try write(program, tool, 0o755)
+    try FrozenRoot.guardLegacy(folders)
+    try installExecutable()
     try write(JSONEncoder().encode(folders), Folders.installed, 0o644)
     let plist: [String: Any] = [
         // RunAtLoad makes up for a day on which the Mac was off.
@@ -66,6 +103,7 @@ func install(_ folders: [String]) throws {
 }
 
 func uninstall() throws {
+    guard try FrozenRoot.load().isEmpty else { throw Failure("已有独立冻结目录，不能批量卸载") }
     let folders = try Folders.load()
     launch("/bin/launchctl", "bootout", "system/" + daemon)
     // The tool and its list stay until every file is back with the user, so this can be run again.
@@ -78,6 +116,15 @@ func uninstall() throws {
 func main(_ input: [String]) throws -> Int32 {
     var args = Array(input.dropFirst())
     switch input.first {
+    case "register-freeze" where args.count == 1:
+        try registerFrozen(Freeze.physical(args[0]))
+    case "freeze-service" where args.isEmpty:
+        try needRoot()
+        try FreezeSocket.serve()
+    case "verify" where args.count == 1:
+        try FrozenRoot.find(Freeze.physical(args[0]), caller: getuid()).verify()
+    case "freeze" where args.count == 1:
+        try Freeze.submit(Freeze.physical(args[0]))
     case "status":
         let report = Lock.run(try Folders.load(option("--list", &args) ?? Folders.installed))
         print(report.summary)
@@ -85,6 +132,7 @@ func main(_ input: [String]) throws -> Int32 {
     case "lock":
         try needRoot()
         let folders = try Folders.load(option("--list", &args) ?? Folders.installed)
+        try FrozenRoot.guardLegacy(folders)
         let report = Lock.run(folders, apply: true, settled: !args.contains("--now"))
         print(Date().formatted(.iso8601), report.summary)
         return report.failed.isEmpty ? 0 : 1
@@ -96,6 +144,7 @@ func main(_ input: [String]) throws -> Int32 {
             execv(command[0], &pointers)
             throw Failure.system(command[0])
         }
+        try FrozenRoot.guardLegacy(args)
         for path in args { try Lock.unlock(path, to: user); print("已解锁", path) }
     case "install" where !args.isEmpty:
         try needRoot()

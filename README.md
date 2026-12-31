@@ -106,6 +106,28 @@ sudo /Library/ArchiveLock/archive-lock uninstall      # 停掉任务，文件全
 
 Word、Excel 等应用保存时会先写临时文件再替换原文件。改这类文件要解锁它所在的文件夹，只解锁文件本身会保存失败。卸载和解锁会把文件权限统一为 0644，不恢复原来的权限位。
 
+### 独立冻结目录
+
+需要程序自动封存时，用新的空目录，单独登记。安装会更新系统中的 archive-lock 程序并启动独立的 local.archive-freeze 服务，保留原有归档清单和归档权限。登记的父目录必须已存在，使用真实绝对路径，与 /Library 同卷。目标不能已存在，不能在普通归档目录里面或包含它。再次登记同一路径会核对身份、更新程序和重启服务。
+
+```sh
+make .build/archive-lock
+sudo .build/archive-lock register-freeze "/absolute/parent/new-vault"
+/Library/ArchiveLock/archive-lock verify "/absolute/parent/new-vault"
+/Library/ArchiveLock/archive-lock freeze "/absolute/parent/new-vault" < request.json
+```
+
+普通账户交给 freeze 的标准输入是有序 JSON 数组。每项含 source（本机绝对路径，不允许链接或云占位）、name（不超过 255 字节，英文字母、数字、点、横线和下划线，不以点开头，不分大小写去重）和 sha256（64 位小写十六进制）。请求和内部元数据各限 32 MiB。例如空文件的请求如下。
+
+```json
+[{"source":"/absolute/input/empty","name":"empty","sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]
+```
+
+- 只有登记用户能提交。客户端读入文件并把字节送给服务。服务不接收来源路径，不执行用户命令。每项核对摘要后以独立的 root 只读副本发布。同名同内容复验，同名不同内容拒绝。提交顺序就是发布顺序，调用方把版本清单放在最后。
+- freeze 退出 0 表示逐项内容与权限核验通过。非 0 或未收到答复必须按未确认处理，保留来源，可按原请求重试。前面已完成的文件保留。断电可能留下隐藏的 .freeze- 临时文件，不能作为历史使用。verify 检查本机登记身份、路径、锁和文件是否已下载，不核验内容摘要或云端状态。
+- 根目录只有系统可写，固定根及父目录身份，拒绝普通用户直接增删改名。登记保存在 /Library/ArchiveLock/frozen.json。普通归档 lock、unlock、install 不应覆盖此目录。存在登记时禁止批量 uninstall。需要暂停接收时，经管理员确认执行 sudo launchctl bootout system/local.archive-freeze，文件和登记保留。下次开机会再启动。
+- 同一用户下的任何程序都能提交新内容。业务程序仍要检查来源、版本、关联和恢复能力。上层目录被移动会导致校验失败，不能防止上层目录本身被移动。机器管理员、云端和其他设备的操作不在权限保证内。网盘须另行验证下载、同步和异机取回。
+
 ### 不能保证的事
 
 - **移动整个文件夹进来**：文件夹本身立刻不能删和改名，但里面的文件要到自动处理后才受保护。同一个盘上的移动不会继承 ACL。复制进来没有这个空档。
