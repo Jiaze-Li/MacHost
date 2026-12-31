@@ -247,7 +247,7 @@ final class WriterProbe: @unchecked Sendable {
         owner = self
     }
 
-    private var armed: Bool {
+    var armed: Bool {
         lock.withLock { ProcessInfo.processInfo.systemUptime - armedAt <= 3 }
     }
     private func add(_ note: String) {

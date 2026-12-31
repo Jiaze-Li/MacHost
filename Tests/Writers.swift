@@ -15,7 +15,7 @@ func expect(_ ok: Bool, _ message: String) { if !ok { print("FAIL · " + message
     static func main() throws {
         let args = CommandLine.arguments
         if args.count == 2, args[1] == "identity" { try identity(); return }
-        if args.count == 2, args[1] == "test" { rules(); try evidence(); return }
+        if args.count == 2, args[1] == "test" { rules(); try permission(); try evidence(); return }
         guard args.count >= 4, let megabytes = Double(args[3]), megabytes > 0, megabytes <= 200 else { exit(64) }
         let folder = URL(fileURLWithPath: args[2], isDirectory: true)
         if args.contains("stubborn") { signal(SIGTERM, SIG_IGN) }
@@ -86,6 +86,34 @@ func expect(_ ok: Bool, _ message: String) { if !ok { print("FAIL · " + message
         let deltas = activity.advance([.init(pid: 7, born: 1, bytes: 30), .init(pid: 8, born: 150, bytes: 40),
                                        .init(pid: 9, born: 50, bytes: 900)], at: 200).deltas
         expect(deltas == [.init(pid: 7, born: 1): 20, .init(pid: 8, born: 150): 40], "新进程计全部写入，刚能读取的旧进程只建基线")
+    }
+
+    static func permission() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("permission-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func guardian(_ name: String, boot: String = "test") throws -> Guardian {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return Guardian(control: Control(directory: folder, session: boot), requestPowerOff: { false })
+        }
+        var live = try guardian("live")
+        live.receive(1, free: 30_000_000_000)
+        expect(!live.mayStopProcess, "空间充足时没有终止授权")
+        live.receive(2, free: 18_000_000_000)
+        expect(live.mayStopProcess, "磁盘规则要求停止时授权")
+        live.receive(3, free: nil)
+        expect(live.mayStopProcess, "单次读数失败不撤回刚给出的授权")
+        live.receive(4, free: 25_000_000_000)
+        expect(!live.mayStopProcess, "空间恢复立即撤回")
+        live.receive(5, free: nil)
+        expect(!live.mayStopProcess, "读数失败不能产生授权")
+        var memory = try guardian("memory")
+        memory.receive(1, free: 80_000_000_000, restriction: .stop)
+        expect(!memory.mayStopProcess, "内存和 swap 规则不授权终止")
+        expect(IncidentLock(url: root.appendingPathComponent("live/incident")).active, "事故锁照旧写入")
+        var recovering = try guardian("live", boot: "next")
+        recovering.receive(1, free: 16_000_000_000)
+        expect(!recovering.mayStopProcess, "恢复模式不授权终止")
     }
 
     // Free space is computed from the files themselves, so other work on this machine cannot disturb the result.

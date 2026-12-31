@@ -83,6 +83,7 @@ struct Guardian {
     private var drops = 0
     private var observation: Reading?
     private(set) var nextInterval: UInt32 = 5
+    var mayStopProcess: Bool { activity.armed }
 
     init(control: Control, collectWriter: (() -> String)? = nil,
          tools: Investigator.Tools = .init(), requestPowerOff: @escaping () -> Bool) {
@@ -105,7 +106,8 @@ struct Guardian {
     mutating func receive(_ second: Int, free: Int64?, restriction: Action = .allow, level: String = "simulation", sample: Reading? = nil) -> Action {
         var action = sentinel.tick(second, free)
         // Only the disk rules allow a termination. Memory limits and recovery mode never do.
-        activity.arm(action == .stop)
+        // One failed reading neither grants nor withdraws it: the last permission just runs out.
+        if free != nil { activity.arm(action == .stop) }
         if action == .allow || (action == .hold && restriction == .stop) { action = restriction }
         let published: Action = (free ?? -1) < 0 && action == .hold ? .stop : action
         let mode = sentinel.recovering ? "recovery" : "live"

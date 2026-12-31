@@ -22,9 +22,10 @@ fail() {
 
 if test "$1" = second; then
     test "${2:-}" = guest-stop-confirmed || exit 1
-    # Only the three expected targets were ever signalled, before and during the last pressure run.
-    events | grep -Eo ' stop=(term|kill|refused|alive|waiting) pid=[0-9]+' | sort -u > /private/var/tmp/machost-seen
+    # Whatever the stage, only the three runaways may ever have been signalled.
+    events | sed -nE 's/.* stop=(term|kill|refused|alive|waiting) pid=([0-9]+).*/\2/p' | sort -u > /private/var/tmp/machost-seen
     sort -u "$db/expected" > /private/var/tmp/machost-expected
+    test "$(wc -l < /private/var/tmp/machost-expected)" -eq 3 || fail 'incomplete first phase'
     diff /private/var/tmp/machost-expected /private/var/tmp/machost-seen || fail 'unexpected signal in the previous boot'
     echo 'PASS · no process stopped while the writer could not be identified, shutdown took over'
     exec /bin/sh "$kit/pressure.sh" "$@"
@@ -78,10 +79,10 @@ scenario() {
     code=0; wait "$bad" || code=$?
     at=$(available)
     neighbours
-    echo " stop=term pid=$bad" | sudo -n /usr/bin/tee -a "$db/expected" >/dev/null
+    echo "$bad" | sudo -n /usr/bin/tee -a "$db/expected" >/dev/null
     if test "${4:-}" = stubborn; then
         test "$code" = 137 || fail "stubborn writer ended with $code"
-        echo " stop=kill pid=$bad" | sudo -n /usr/bin/tee -a "$db/expected" >/dev/null
+        events | grep -q " stop=kill pid=$bad" || fail 'missing forced stop'
     else
         test "$code" = 143 || fail "writer ended with $code"
     fi
