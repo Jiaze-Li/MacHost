@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import stat
 import sys
+import subprocess
+import signal
 
 
 def read_file(path, limit=1024 * 1024):
@@ -43,8 +45,17 @@ def skill_name(text, fallback):
     return fallback
 
 
+def stamp(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
 class Audit:
-    def __init__(self, policy):
+    def __init__(self, policy, previous=None):
+        self.before = previous or {}
+        self.directories = {}
+        self.files = {}
+        self.reads = self.listings = 0
         self.policy = policy
         self.records = {}
         self.errors = []
@@ -62,13 +73,27 @@ class Audit:
             raise ValueError('invalid retired names')
 
     def children(self, path):
-        with os.scandir(path) as entries:
-            for entry in entries:
-                self.left -= 1
-                if self.left < 0:
-                    raise ValueError('directory budget exhausted')
-                if not entry.name.startswith('.'):
-                    yield entry
+        key = str(path)
+        current = stamp(path)
+        cached = self.before.get('directories', {}).get(key, {})
+        if cached.get('stamp') == current:
+            names = cached['names']
+        else:
+            self.listings += 1
+            names = []
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if len(names) >= self.left:
+                        raise ValueError('directory budget exhausted')
+                    names.append(entry.name)
+        self.left -= len(names)
+        if self.left < 0:
+            raise ValueError('directory budget exhausted')
+        self.directories[key] = dict(stamp=current, names=names)
+        for name in names:
+            if not name or '/' in name or name.startswith('.'):
+                continue
+            yield path / name
 
     def record(self, key, path, skill=False):
         if key in self.records:
@@ -78,14 +103,29 @@ class Audit:
         if target.is_dir() and not skill:
             item['kind'] = 'directory'
         else:
-            data = read_file(target, min(1024 * 1024, self.bytes_left))
-            self.bytes_left -= len(data)
-            item.update(kind='file', sha256=digest(data))
+            fingerprint = stamp(target)
+            self.files[key] = fingerprint
+            old = self.before.get('records', {}).get(key, {})
+            if (not self.retired and old.get('target') == str(target)
+                    and self.before.get('files', {}).get(key) == fingerprint):
+                item.update(kind='file', sha256=old['sha256'])
+                if skill:
+                    name = old['name']
+            else:
+                data = read_file(target, min(1024 * 1024, self.bytes_left))
+                self.reads += 1
+                if stamp(target) != fingerprint:
+                    raise ValueError('changed during inventory')
+                item.update(kind='file', sha256=digest(data))
+                if skill:
+                    text = data.decode('utf-8-sig')
+                    name = skill_name(text, path.parent.name)
+            self.bytes_left -= fingerprint[2]
+            if self.bytes_left < 0:
+                raise ValueError('file budget exhausted')
             if skill:
                 item['source'] = next((name for name, base in self.sources.items()
                                        if base in target.parents), 'unknown')
-                text = data.decode('utf-8-sig')
-                name = skill_name(text, path.parent.name)
                 item['name'] = name
                 self.names.setdefault(name, set()).add(item['sha256'])
                 if name in self.retired or path.parent.name in self.retired:
@@ -104,7 +144,7 @@ class Audit:
     def skills(self, label, root, cache=False):
         self.roots[label] = str(root.resolve(strict=True))
         for entry in self.children(root):
-            path = Path(entry.path)
+            path = entry
             key = label + '/' + entry.name
             if key in self.policy.get('containers', []):
                 continue
@@ -130,9 +170,9 @@ class Audit:
 
     def packages(self, label, root, depth):
         for entry in self.children(root):
-            if not entry.is_dir(follow_symlinks=False):
+            if entry.is_symlink() or not entry.is_dir():
                 continue
-            path = Path(entry.path)
+            path = entry
             key = label + '/' + entry.name
             if depth > 1:
                 self.packages(key, path, depth - 1)
@@ -147,7 +187,7 @@ class Audit:
 
     def run(self):
         unknown = set(self.policy) - {'roots', 'retired', 'tools', 'containers',
-                                      'plugins', 'synced', 'lock', 'sources', 'packages'}
+                                      'plugins', 'synced', 'lock', 'sources', 'packages', 'clients', 'keep'}
         if unknown:
             raise ValueError('unknown policy keys ' + str(sorted(unknown)))
         containers = self.policy.get('containers', [])
@@ -199,27 +239,159 @@ class Audit:
                     alerts=sorted(self.alerts), mentions=sorted(self.mentions))
 
 
+def codex_list():
+    """Explicit local inventory only. Never start a model turn."""
+    home = str(Path.home())
+    env = dict(HOME=home, PATH='/opt/homebrew/bin:/usr/bin:/bin')
+    proc = subprocess.Popen(['/opt/homebrew/bin/codex', 'app-server'], cwd=home, env=env,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            text=True, start_new_session=True)
+
+    def rpc(method, params, number=None):
+        req = dict(method=method, params=params)
+        if number:
+            req['id'] = number
+        print(json.dumps(req), file=proc.stdin, flush=True)
+        if number:
+            for line in proc.stdout:
+                message = json.loads(line)
+                if message.get('id') == number:
+                    return message['result']
+            raise ValueError('no Codex reply')
+
+    def expired(*_):
+        raise TimeoutError('Codex timeout')
+
+    try:
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(8)
+        rpc('initialize', {'clientInfo': {'name': 'machost', 'version': '1.0'}}, 1)
+        rpc('initialized', {})
+        return rpc('skills/list', {'cwds': [home]}, 2)
+    finally:
+        signal.alarm(0)
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def disabled(client, key, name, settings, policy):
+    parts = key.split('/')
+    if client == 'gemini':
+        if parts[0] not in policy.get('packages', {}) or len(parts) != 3:
+            return False
+        return settings.get('plugins', {}).get(parts[1], {}).get('enabled') is False
+    if client == 'claude':
+        if parts[0] in policy.get('plugins', {}) and len(parts) == 5:
+            plugin = parts[2] + '@' + parts[1]
+            return settings.get('enabledPlugins', {}).get(plugin) is False
+        if parts[0] not in policy.get('roots', {}) and parts[0] not in policy.get('synced', {}):
+            return False
+        return settings.get('skillOverrides', {}).get(name) == 'off'
+    raise ValueError('unknown client')
+
+
+def catalog(result, policy, evidence=None):
+    settings = {}
+    inactive = set()
+    clients = policy.get('clients', {})
+    for client in clients.values():
+        path = client['settings']
+        if path not in settings:
+            settings[path] = json.loads(read_file(absolute(path).resolve(strict=True)))
+    watch = {str(absolute(path)) for group in ('roots','synced','plugins','packages')
+             for path in policy.get(group, {}).values()}
+    for path in list(settings) + ([policy['lock']] if 'lock' in policy else []):
+        watch.add(str(absolute(path)))
+        watch.add(str(absolute(path).resolve()))
+    grouped = {}
+    for key, item in sorted(result['records'].items()):
+        if key.startswith('tool:'):
+            continue
+        path = item['target'] if item['kind'] != 'dangling' else item['path']
+        if item['kind'] == 'file' and path != item['path']:
+            watch.add(str(Path(path).parent))
+        row = grouped.setdefault(path, dict(target=path, entries=[], name=item.get('name', key.split('/')[-1]),
+                                            source=item.get('source', 'unknown'), status='unknown'))
+        row['entries'].append(key)
+        client = clients.get(key.split('/')[0])
+        if client and disabled(client['kind'], key, item.get('name', key.split('/')[-1]),
+                               settings[client['settings']], policy):
+            inactive.add(key)
+        if item['kind'] == 'dangling':
+            row['status'] = 'dangling'
+    enabled = set()
+    if evidence is not None:
+        if not evidence['data']:
+            raise ValueError('empty client response')
+        for scope in evidence['data']:
+            if scope['errors']:
+                result['errors'].append('Codex incomplete')
+            for item in scope['skills']:
+                if item['enabled'] is not True:
+                    continue
+                path = str(absolute(item['path']).resolve())
+                enabled.add((path, item['name']))
+                if path in grouped:
+                    grouped[path].update(status='active', name=item['name'])
+                else:
+                    grouped[path] = dict(target=path, entries=[], name=item['name'],
+                                         source='Codex', status='unmapped')
+    keep = policy.get('keep', [])
+    if not isinstance(keep, list) or not all(isinstance(x, str) for x in keep):
+        raise ValueError('expected a list of candidate names')
+    for row in grouped.values():
+        row['disabled'] = sorted(inactive.intersection(row['entries']))
+        if row['status'] == 'unknown' and set(row['entries']) <= inactive:
+            row['status'] = 'disabled'
+        row['proposal'] = 'keep' if row['name'] in keep else 'review'
+        row['conflict'] = 'conflict ' + row['name'] in result['alerts']
+    result.update(enabled=len(enabled) if evidence is not None else None)
+    skills = list(grouped.values())
+    result.update(skills=skills, complete=False, watch=sorted(watch),
+                  definitions=sum(len(row['entries']) for row in skills if row['status'] != 'dangling'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('policy', type=Path)
     parser.add_argument('previous', type=Path, nargs='?')
-    args = parser.parse_args()
+    parser.add_argument('--catalog', action='store_true')
+    native = parser.add_mutually_exclusive_group()
+    native.add_argument('--codex-list', type=Path)
+    native.add_argument('--codex', action='store_true')
+    args = parser.parse_intermixed_args()
     try:
         policy = json.loads(read_file(args.policy))
         if not isinstance(policy, dict) or not any(policy.get(k) for k in
                 ('roots', 'tools', 'plugins', 'synced', 'packages')):
             raise ValueError('no inventory scope')
-        result = Audit(policy).run()
-        result['policy'] = digest(json.dumps(policy, sort_keys=True).encode())
+        identity = digest(json.dumps(policy, sort_keys=True).encode())
+        before = None
         if args.previous:
             before = json.loads(read_file(args.previous, 16 * 1024 * 1024))
-            if before.get('policy') != result['policy'] or before['errors']:
+            if before.get('policy') != identity or before['errors']:
                 raise ValueError('baseline incomplete or policy changed')
+        audit = Audit(policy, before if args.catalog else None)
+        result = audit.run()
+        result['policy'] = identity
+        if before is not None:
             old, new = before['records'], result['records']
             if not result['errors']:
                 result.update(added=sorted(new.keys() - old.keys()),
                               removed=sorted(old.keys() - new.keys()),
                               changed=sorted(k for k in old.keys() & new.keys() if old[k] != new[k]))
+        if args.catalog:
+            result.update(directories=audit.directories, files=audit.files,
+                          reads=audit.reads, listings=audit.listings)
+            evidence = None
+            if args.codex_list:
+                evidence = json.loads(read_file(args.codex_list, 8 * 1024 * 1024))
+            elif args.codex:
+                evidence = codex_list()
+            catalog(result, policy, evidence)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError) as exc:
         result = dict(errors=[str(exc)])
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
