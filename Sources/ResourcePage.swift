@@ -58,6 +58,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     private var direct = [DispatchSourceFileSystemObject]()
     private var pending = false
     private var pendingProbe = false
+    private var recovering = false
     private var stopped = false
     init(policy: String? = nil) { self.policy = policy }
 
@@ -91,18 +92,22 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
             if stopped { return }
             guard let reply, reply.status == 0,
                   let next = try? JSONDecoder().decode(ResourceReport.self, from: reply.data) else {
-                if !FileManager.default.fileExists(atPath: policy ?? SkillCatalog.policyPath) {
+                // A policy can be atomically replaced. Retire old descriptors before
+                // retrying, then recheck once to cover a write during the handoff.
+                let firstFailure = !recovering
+                if firstFailure || observer == nil {
+                    recovering = true
                     watch(nil)
-                    warning = "资源配置缺失，清单可能过期。恢复配置后可手动刷新。"
-                } else {
-                    warning = "核对失败，已有清单可能过期。请检查资源配置和客户端后刷新。"
                 }
+                warning = "核对失败，已有清单可能过期。请检查资源配置和客户端后刷新。"
+                if firstFailure && !request && observer != nil { pending = true }
                 if pending { continue }
                 return
             }
-            let retry = !warning.isEmpty
+            let replace = recovering || stream == nil || report?.watch != next.watch
+            recovering = false
             warning = ""
-            if retry || stream == nil || report?.watch != next.watch { watch(next.watch) }
+            if replace { watch(next.watch) }
             report = next
         } while pending
     }
@@ -110,6 +115,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     func stop() {
         stopped = true
         pendingProbe = false
+        recovering = false
         cancelWatch()
     }
 

@@ -102,6 +102,18 @@ import SwiftUI
     try rendered.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/resources.png"))
     resources.stop()
+    try Data("{".utf8).write(to: inventory, options: .atomic)
+    let repaired = ResourceModel(policy: inventory.path)
+    await repaired.refresh()
+    expect(!repaired.warning.isEmpty && repaired.report == nil, "拒绝损坏的初始配置")
+    try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path]])
+        .write(to: inventory, options: .atomic)
+    for _ in 0..<50 {
+        if repaired.report != nil { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    expect(repaired.rows.count == 2, "原子替换损坏配置后恢复，无需旧监听器")
+    repaired.stop()
     model.remove(source.path)
     expect(FileProtectionModel(defaults: defaults).watched.isEmpty && model.rules.count == 3, "取消关注保留规则")
     try Data("{}".utf8).write(to: policy)
