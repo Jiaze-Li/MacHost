@@ -71,6 +71,15 @@ def run(mode, archive=None):
             archive = work / "archive"
             archive.mkdir()
             (archive / "sample").write_bytes(b"sample")
+        status = subprocess.run([".build/machost", "file-protection", str(archive)], timeout=10)
+        if status.returncode != (0 if mode == "native" else 75):
+            raise RuntimeError("unexpected native file protection status")
+        if mode == "native":
+            # The sticky parent is writable, but only the protected child passes.
+            for path, code in [(archive.parent, 75), (archive / "sample", 0)]:
+                probe = subprocess.run([".build/machost", "file-protection", str(path)], timeout=10)
+                if probe.returncode != code:
+                    raise RuntimeError("incorrect sticky ancestor handling")
         prefix = []
         if mode == "sandbox":
             guard.HERE = work

@@ -73,6 +73,17 @@ enum Main {
             let snapshot = Processes.sample()
             print("可见", snapshot.rows.count, "不可读或已退出", snapshot.hidden, "不完整", snapshot.partial)
             for row in snapshot.rows where row.interpreter { print(row.id, row.name, row.script ?? "未确认脚本") }
+        case "file-protection" where args.count == 2 && args[1].hasPrefix("/"):
+            let result = NativeSeal.inspect(args[1])
+            print(result.rawValue)
+            if result != .verified { exit(75) }
+        case "file-protection" where args.count == 1:
+            guard let rows = try? FilePolicy.load(home: NSHomeDirectory()) else {
+                print("文件保护 · 未核验"); exit(75)
+            }
+            let coverage = FileCoverage(rows.map { $0.inspected() })
+            print(coverage.label)
+            if !coverage.enabled { exit(75) }
         case "overview" where args.count == 1:
             let disk = DiskStatus.sample()
             print("磁盘空间保护 · " + disk.title + " · " + disk.detail)
@@ -168,7 +179,13 @@ struct Dashboard: View {
                 }
             }
             if files.showingFiles {
-                FileProtectionPage(model: files).task { await files.refresh() }
+                FileProtectionPage(model: files).task(id: phase) {
+                    guard phase == .active else { return }
+                    while !Task.isCancelled {
+                        await files.refresh(inspect: true)
+                        do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                    }
+                }
             } else if let s = model.overview {
                 DiskPanel(snapshot: s, status: model.disk)
                 if !s.warnings.isEmpty { Text(Set(s.warnings).sorted().joined(separator: " · ")).foregroundStyle(.orange) }

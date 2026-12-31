@@ -3,7 +3,7 @@ import SwiftUI
 @MainActor func testFileProtection() async throws {
     let fm = FileManager.default
     let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let policy = home.appendingPathComponent("dotfiles/data-guard/paths.json")
+    let policy = home.appendingPathComponent("Library/Application Support/MacHost/file-protection.json")
     try fm.createDirectory(at: policy.deletingLastPathComponent(), withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: home) }
     let suite = UUID().uuidString
@@ -16,17 +16,26 @@ import SwiftUI
         try Data("sample".utf8).write(to: dir.appendingPathComponent("file"))
     }
     let model = FileProtectionModel(defaults: defaults)
-    let json = #"{"data":["~/Source A"],"config":["~/missing"],"remove":["~/Archive"]}"#
+    let json = #"{"primary":["~/Source A"],"recovery":["~/missing"],"rules":["~/Archive"]}"#
     try Data(json.utf8).write(to: policy)
     model.watch([source.path, source.path])
     expect(FileProtectionModel(defaults: defaults).watched.count == 1, "关注去重并保留")
     await model.refresh(home: home.path)
-    expect(model.rules.map(\.source) == [.data, .config, .remove], "三种静态规则来源")
+    expect(model.rules.map(\.source) == [.primary, .recovery, .rules], "三种静态规则来源")
     expect(model.rules.allSatisfy { $0.accessLabel == "未核验" }, "加载清单不探测目标")
-    expect(model.rules[0].matches("source", .data) && !model.rules[0].matches("", .watch), "路径搜索和来源筛选")
+    expect(model.rules[0].matches("source", .primary) && !model.rules[0].matches("", .watch), "路径搜索和来源筛选")
     await model.refresh(home: home.path, inspect: true)
     expect(model.rules.map(\.accessLabel) == ["可写", "路径不存在", "可写"], "仅检查当前进程权限")
     expect(model.watched.first?.accessLabel == "可写", "关注也检查")
+    expect(!FileCoverage(model.rules).enabled && FileCoverage(model.rules).total == 3, "缺失路径仍计入分母")
+    expect(!FileCoverage([]).enabled && !FileCoverage(model.watched).enabled, "空清单和关注不能启用")
+    var sample = model.rules[0]
+    expect(sample.seal != .verified, "用户目录不能证明系统封存")
+    sample.seal = .verified
+    expect(FileCoverage([sample]).enabled, "全部通过才启用")
+    expect(!FileCoverage([sample, model.rules[1]]).enabled, "缺失目标不能启用")
+    expect(NativeSeal.inspect("/private/tmp/../tmp") == .unknown, "拒绝相对路径分量")
+    expect(NativeSeal.inspect("/private/tmp") != .verified, "公共目录不是封存目录")
     let view = VStack(alignment: .leading, spacing: 13) {
         DashboardPicker(model: model)
         FileProtectionPage(model: model)

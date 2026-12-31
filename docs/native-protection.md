@@ -2,7 +2,7 @@
 
 在一次性 GitHub 托管 macOS runner 上运行。三个独立 Python 子进程分别测试普通工作副本、由 data-guard 生成的 macOS 沙箱规则覆盖的工作副本、由系统身份持有的独立副本。最后一组不启动 data-guard。只有固定的系统工具以管理员身份建立和回收临时样本。仓库代码均以普通身份运行。禁止在日常主机上复制管理员步骤。
 
-每组检查覆写、截断、原位替换、改名、新增、删除和移走目录。普通组须全部成功，另两组须逐项收到权限拒绝，随后由父进程核对目录、字节并读回到新位置。原生组还须通过 SpinLab 的所有权及上层路径核对。每组都须能写入并重开工作区内的合成 SQLite 数据库。从普通 macOS 终端可分别运行 `python3 -IB Tests/native_protection.py plain` 和 `python3 -IB Tests/native_protection.py sandbox`。已有沙箱的会话可能拒绝嵌套，不能算通过。
+每组检查覆写、截断、原位替换、改名、新增、删除和移走目录。普通组须全部成功，另两组须逐项收到权限拒绝，随后由父进程核对目录、字节并读回到新位置。原生组还须通过 SpinLab 的所有权及上层路径核对。每组都须能写入并重开工作区内的合成 SQLite 数据库。先运行 `make build` 生成权限检查工具。从普通 macOS 终端可分别运行 `python3 -IB Tests/native_protection.py plain` 和 `python3 -IB Tests/native_protection.py sandbox`。已有沙箱的会话可能拒绝嵌套，不能算通过。
 
 | 对象 | 解释与退役门槛 |
 |---|---|
