@@ -174,4 +174,4 @@ python3 -I -B Sources/retire.py remove scope.json --approve "$APPROVAL"
 
 提供上次完整的同策略清单可在重启后复用目录名和文件摘要。比较设备、文件号、长度、修改和状态变更时间。目录变化只重新列举相关目录。reads 和 listings 分别表示本次读取的资源正文数与目录列举数。带有 retired 关键词的历史审计会重查正文。只信任自己的本地清单，策略变更或基线损坏时重新建一次。清单不能用于授权删除。
 
-`--catalog --codex` 显式启动本机 Homebrew Codex 的 app-server，查询主目录作用域的 skills/list，不启动模型任务。也可以用 `--catalog --codex-list FILE` 传入同一接口的 result。enabled 包含系统技能和清单外返回项。同名不同路径分别计数。这个数仅表示已验证客户端的下限，其他客户端、项目作用域和远程注入未核实时 complete 仍为 false。停用插件、删除缓存和撤销技能是不同操作。必须核对所属安装器、独有文件和恢复方式后再决定是否退役。
+`--catalog --codex` 显式启动本机 Homebrew Codex 的 app-server，查询主目录作用域的 skills/list，不启动模型任务。也可以用 `--catalog --codex-list FILE` 传入同一接口的 result。enabled 包含系统技能和清单外返回项。同名不同路径分别计数。附件超出预算或无法读取时保留清单，并在 unchecked、对应行和 alerts 报告未完成比对。启用数仅表示已验证客户端的下限，其他客户端、项目作用域和远程注入未核实时 complete 仍为 false。停用插件、删除缓存和撤销技能是不同操作。必须核对所属安装器、独有文件和恢复方式后再决定是否退役。

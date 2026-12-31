@@ -112,17 +112,17 @@ class Audit:
             else:
                 key = str(path)
                 current = stamp(path)
+                if current[2] > self.bytes_left:
+                    raise ValueError('attachment budget exhausted')
                 old = self.before.get('assets', {}).get(key, {})
                 if old.get('stamp') == current:
                     sha = old['sha']
                 else:
-                    sha = digest(read_file(path, self.bytes_left))
+                    sha = digest(read_file(path, current[2]))
                     self.reads += 1
                     if current != stamp(path):
                         raise ValueError('attachment changed during comparison')
                 self.bytes_left -= current[2]
-                if self.bytes_left < 0:
-                    raise ValueError('file budget exhausted')
                 self.assets[key] = dict(stamp=current, sha=sha)
                 value = ('file', sha)
             items.append((path.name, value))
@@ -400,13 +400,20 @@ def catalog(result, policy, audit, evidence=None):
     names = Counter(row['name'] for path, row in grouped.items() if path in definitions)
     bodies = Counter(item['sha256'] for item in definitions.values())
     trees = {}
+    unchecked = set()
     for path, item in definitions.items():
         if bodies[item['sha256']] > 1:
-            trees[path] = (item['sha256'], audit.tree(Path(path).parent))
+            try:
+                trees[path] = (item['sha256'], audit.tree(Path(path).parent))
+            except (OSError, ValueError, RuntimeError):
+                unchecked.add(path)
+                result['alerts'].append('comparison incomplete ' + grouped[path]['entries'][0])
+    result['unchecked'] = len(unchecked)
     counts = Counter(trees.values())
     result['copies'] = sum(n > 1 for n in counts.values())
     for path, row in grouped.items():
-        row['duplicate'] = ('copy' if path in trees and counts[trees[path]] > 1 else
+        row['duplicate'] = ('unchecked' if path in unchecked else
+                            'copy' if path in trees and counts[trees[path]] > 1 else
                             'variant' if path in definitions and names[row['name']] > 1 else 'none')
     enabled = set()
     collisions = set()

@@ -71,6 +71,17 @@ class Inventory(unittest.TestCase):
         self.assertEqual(last['skills'][0]['duplicate'], 'variant')
         self.assertEqual(last['skills'], self.scan(catalog=True)['skills'])
 
+    def test_oversize_attachment_keeps_inventory_but_never_claims_a_copy(self):
+        for name in ['one','two']:
+            directory = self.install(name, 'same')
+            with (directory / 'large').open('wb') as stream:
+                stream.truncate(33 * 1024 * 1024)
+        report = self.scan(catalog=True)
+        self.assertEqual(report['definitions'], 2)
+        self.assertEqual(report['unchecked'], 2)
+        self.assertTrue(all(s['duplicate'] == 'unchecked' for s in report['skills']))
+        self.assertIn('comparison incomplete shared/one', report['alerts'])
+
     def test_links_preview_repair_and_refuse_overwrite(self):
         source = self.root / 'repo' / 'sample'
         source.mkdir(parents=True)

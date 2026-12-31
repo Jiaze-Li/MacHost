@@ -35,7 +35,7 @@ struct ResourceReport: Decodable {
     struct Entry: Decodable { let path: String; let lock_hint: String? }
     let skills: [Skill]
     let records: [String: Entry]
-    let definitions, copies: Int
+    let definitions, copies, unchecked: Int
     let collisions: [String]?
     let enabled: Int?
     let alerts, watch: [String]
@@ -66,7 +66,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     var rows: [ResourceReport.Skill] {
         (report?.skills ?? []).filter { row in
             switch filter {
-            case .issues: if !row.collision && row.duplicate != "variant" && row.status != "dangling" { return false }
+            case .issues: if !row.collision && !["variant", "unchecked"].contains(row.duplicate) && row.status != "dangling" { return false }
             case .duplicates: if row.duplicate != "copy" { return false }
             case .shared: if row.entries.count < 2 { return false }
             case .disabled: if row.status != "disabled" { return false }
@@ -195,6 +195,9 @@ struct ResourcePage: View {
                     Text("Codex 启用 " + (report.enabled.map(String.init) ?? "未核对") + "   ·   重复启用 " + (report.collisions.map { String($0.count) } ?? "未核对"))
                         .foregroundStyle(report.collisions?.isEmpty == false ? Color.red : Color.primary)
                 }.monospacedDigit()
+                if report.unchecked > 0 {
+                    Text("有 \(report.unchecked) 个目录未完成比对，请查看提示。").foregroundStyle(.orange)
+                }
                 Text("共享引用只维护一份。独立副本按目录内容比对，重复启用仅核对 Codex 当前用户。")
                     .foregroundStyle(.secondary)
                 HStack {
@@ -227,6 +230,7 @@ struct ResourcePage: View {
                                     if row.entries.count > 1 { Text("共享 ×\(row.entries.count)") }
                                     Spacer()
                                     if row.duplicate == "copy" { Text("独立副本").foregroundStyle(.orange) }
+                                    if row.duplicate == "unchecked" { Text("未比对").foregroundStyle(.orange) }
                                     if row.collision { Text("重复启用").foregroundStyle(.red) }
                                     Text(["active":"Codex 启用","unknown":"未核实","disabled":"已停用","dangling":"断链","unmapped":"未登记启用"][row.status] ?? "未核实")
                                 }.padding(.vertical, 4)
