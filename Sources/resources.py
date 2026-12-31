@@ -981,7 +981,7 @@ def live(result, policy, path, before=None):
     keys = ('references', 'places', 'retired', 'unreadable')
     if path is None:
         result.update({k: (before or {}).get(k) for k in keys})
-        result['alerts'] += [a for a in (before or {}).get('alerts', []) if a.startswith('retired entry ')]
+        result['alerts'] += [a for a in (before or {}).get('alerts', []) if a.startswith('retired ')]
         return
     found = Traces(path)
     retired = policy.get('retired', [])
@@ -994,11 +994,14 @@ def live(result, policy, path, before=None):
     state = {}
     for name in retired:
         rows = sorted({str(r['path']) for r in calls if r['name'] == name})
-        bundles = sorted({package(p) for p in found.bodies(name)[1]})
+        bundled = found.bodies(name)[1]
+        bundles = sorted({package(p) for p in bundled})
         state[name] = dict(bodies=len(places[name]) + len(bundles), references=len(rows))
         result['alerts'] += [f'retired entry {name} 插件 {p}' for p in bundles]
         result['alerts'] += [f'retired entry {name} 本体 {p}' for p in places[name]]
         result['alerts'] += [f'retired entry {name} 引用 {p}' for p in rows]
+        # Not an entry: nobody can edit these files, so a false match must not fail the daily check for good.
+        result['alerts'] += [f'retired mention {name} 插件 {p}' for p in found.supplied(name, bundled)]
     result.update(places=places, retired=state, unreadable=found.unreadable, references=[
         dict(name=r['name'], path=r['path'], text=r['text'][:200], skill=r['skill']) for r in calls])
 

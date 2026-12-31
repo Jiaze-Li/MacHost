@@ -254,6 +254,9 @@ class Retirement(unittest.TestCase):
         report = self.finish()
         self.assertEqual((report['state'], report['supplied']), ('retired', [str(caller)]))
         self.assertEqual(caller.read_text(), 'Then invoke `handoff`.')
+        # The daily check still names it, apart from entries that must reach zero.
+        self.assertEqual([a for a in self.run_script('--catalog', '--traces')['alerts'] if a.startswith('retired')],
+                         ['retired mention handoff 插件 ' + str(caller)])
 
     def test_a_policy_kept_in_a_repository_takes_one_retirement_after_another(self):
         text = self.policy.read_text()
