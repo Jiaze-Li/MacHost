@@ -36,7 +36,7 @@ echo "shared" > "$fixture/skills/one/SKILL.md"
 ln -s one "$fixture/skills/two"
 ln -s missing "$fixture/skills/stale"
 printf '{"roots":{"client":"%s/skills"}}' "$fixture" > "$fixture/policy.json"
-"$bin" skill-catalog "$fixture/policy.json" > "$fixture/report.json"
+HOME="$fixture" "$bin" skill-catalog "$fixture/policy.json" > "$fixture/report.json"
 /usr/bin/python3 -I -B -c 'import json,sys
 r=json.load(open(sys.argv[1]))
 assert r["definitions"]==2 and len(r["skills"])==2 and "dangling client/stale" in r["alerts"]' "$fixture/report.json"

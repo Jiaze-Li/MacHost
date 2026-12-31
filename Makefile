@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/ResourcePage.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -42,7 +42,7 @@ test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian servi
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
-	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_retire.py
+	$(TIMEOUT) 240 /usr/bin/python3 -I -B Tests/test_traces.py
 	$(TIMEOUT) 30 .build/tests
 	$(TIMEOUT) 20 sh Tests/cli.sh
 .build/tests: $(BIN) $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift Makefile

@@ -114,61 +114,58 @@ Word、Excel 等应用保存时会先写临时文件再替换原文件。改这�
 
 ## 资源管理
 
-在「资源管理」按技能、来源或路径搜索，展开查看共享入口、安装记录与目标。按解析路径归并共享引用。独立副本的正文、附属文件、相对目录及链接文本相同，不代表可跨宿主删除。仅「核对 Codex」会启动本地 Codex app-server 查询当前用户目录的启用项，包含系统项。其他客户端未核实，单个客户端未超限也不表示全局达标。
+「资源管理」页是技能的唯一清单，也是退役的唯一入口。谁在用、谁引用，每次都到主目录里现查，不需要登记。
 
-应用与 `skill-catalog` 共用下方检查器。默认读取 `~/dotfiles/machost/resources.json`，成功后将可重建的快照写到 `~/Library/Caches/MacHost/skill-catalog.json`。可选绝对路径参数用于无缓存检查。`clients` 按范围标签指定 `kind`（claude 或 gemini）和 `settings` 路径。页面打开期间监听文件变化，系统限制递归监听时提示手动刷新。每次更新复核元数据，复用未变目录清单和文件摘要，策略变更或缓存损坏可在普通刷新时重建。设置了退役关键词时重新检查正文。
+### 清单
 
-### 按需恢复个人技能引用
+- 每个技能显示正本位置、哪几家 AI 或哪个项目在用、被哪些文件引用、它会调用哪些别的技能。自己写的正本不在 skills 仓库时会标出来。
+- 插件、系统自带和账户同步的技能按整个插件归成一组，不逐个管理，也没有退役按钮。
+- 目录内容相同才算独立副本，同名但内容不同标为同名异版。只有「核对 Codex」会启动本机 Codex 查询启用项，其他客户端的启用状态未核实。
+- 打开页面和点「刷新」会重新查找引用。期间文件有变化只更新入口，引用沿用上次结果。
 
-在可信私有策略中添加 `"links":{"personal/demo":["shared","claude"]}`，其中 personal 是 sources 中的正本父目录，shared 和 claude 是 roots 中已有的真实目录。每项以目录名匹配。先运行 `skill-catalog` 检查 alerts，再显式运行 `skill-links`。两个命令均可传入可信配置的绝对路径。后者只创建缺失的目录链接，遇到占位文件、错误目标或断链时拒绝替换。创建期间出现错误可能已部分完成，重新核对后可重试。日常巡检和界面不会主动建链或删除文件。可用 `"absent":["shared/old"]` 监测特定入口重新出现，不影响其他客户端的同名技能。
+### 退役
 
-## 资源归属检查
+在技能里点「退役…」，先看清单，确认一次。
 
-在本机用私有 JSON 指定检查范围。按需运行，不启动服务，不执行技能，不删除文件。输出包含本机路径，保留在本机。使用新的输出文件，避免覆盖上次成功结果。
+| 痕迹 | 包括 | 处理 |
+|---|---|---|
+| 本体 | 技能文件夹、副本、链接、命令文件，含各项目和 git worktree | 必须为 0 |
+| 引用 | 其他技能、CLAUDE.md、AGENTS.md、GEMINI.md、仓库首页 README、AI 记忆、hooks、规则、设置、安装脚本 | 必须为 0 |
+| 记录 | 对话、日志、备份、临时检出、其他仓库文档 | 只列数量 |
 
-```sh
-python3 -I -B Sources/resources.py policy.json > first.json
-python3 -I -B Sources/resources.py policy.json first.json > second.json
-```
+- 顺序固定：改引用，引用为 0 后删本体，再查一遍。两项都是 0 才显示已退役。
+- 引用的新写法由你在确认前填好，或选择删掉整行，程序不猜。JSON 里的登记项自动移除。
+- 主分支上的内容开 PR，合并后回到页面点「继续」。其他分支只在本地提交这几个文件，不推送。不在仓库里的副本和改过的文件，原样留在 `~/Library/Application Support/MacHost/retired`，附原位置。
+- 有未提交改动、有未推送提交或没有分支的检出只列出，不动。确认之后新出现的内容要重新确认。
+- `名字:v1` 这类标记单独列出，不删。普通句子里的同一个词列在「只是同一个词」里，不算引用，需要自己看一眼。
+
+命令行只读查看：`MacHost skill-trace 名字`。
+
+### 退役名单和每天检查
+
+名单是策略文件里的 `retired`，退役时自动加入，平时不用改。`MacHost skill-catalog` 会重新查名单里的每个名字，本体或引用再次出现时输出 `retired entry 名字 本体|引用 路径`。dotfiles 的 `agent-env` 每天运行它，只对新出现的问题发一次通知，没有变化不打扰。
+
+### 策略文件
+
+默认是 `~/dotfiles/machost/resources.json`，只用可信的本地文件。
 
 ```json
 {
-  "roots": {"shared": "~/example/skills"},
+  "roots": {"shared": "~/example/skills", "claude": "~/example/claude"},
   "sources": {"personal": "~/example/source"},
-  "retired": ["former"],
-  "tools": {"former": {"source": "~/example/source", "runtime": "~/example/bin/former"}}
+  "links": {"personal/demo": ["shared", "claude"]},
+  "retired": ["former"]
 }
 ```
 
-- 只使用可信的本地策略和目录。路径为绝对路径或以 ~ 开头。roots 检查一级非隐藏目录和链接中的 SKILL.md，隐藏的系统目录要单列。containers 指定另查的容器（如 shared/synced），synced 扫描容器下各账户。plugins 扫描 市场/包/版本/skills，packages 扫描 包/skills，跳过包层链接和隐藏项。缓存只记录文件，不证明已启用。未检查项目内技能、市场目录、客户端实际加载顺序和运行中的旧会话。
-- records 给出入口与最终路径。sources 按路径归类，未知保留 unknown。可选 lock 读取 skills 下各名称的 source 作为线索。名称取简单的前置 name 字段或目录名。conflict 表示同名正文哈希不同，可能来自内置版本差异。只比较 SKILL.md，不证明辅助脚本一致。alerts 标出断链、退役入口、疑似引用和遗留组件。mentions 保留正文中的其他同词命中，均需结合行号判断。只搜现役入口正文，不分析间接调用。
-- tools 按名称列出角色和路径。目录只查存在性，文件比较 SHA-256。退役工具保留 source 和 archive，其他仍存在的角色提示复核。核对独有修改与恢复路径后再另行决定如何处置。
-- 每次最多枚举 4096 项，单个入口文件 1 MiB，资源内容含同正文副本的附件合计 32 MiB。退出 0 表示完成指定检查，仍须看 alerts。退出 2 表示检查不完整，查看 errors。仅用同一策略下完整的上次输出比较 added、changed 和 removed。中断后丢弃未完成的输出，沿用上次成功记录重跑。扫描期间文件也可能变化，结果只代表本次观察。
+- `roots`、`synced`、`plugins`、`packages` 是清单统计入口数的位置，`containers` 排除其中的容器目录，`clients` 指定读取停用项的设置文件，`lock` 提供安装来源。它们只影响清单，不影响退役时的查找范围。
+- `links` 声明正本要链接到哪几家。`MacHost skill-links` 只补缺失的链接，遇到占位文件、错误目标或断链时拒绝替换。
+- 旧的 `tools`、`keep`、`absent` 已不起作用，可以删掉。
 
-## 退役独立工具
+### 查不到的地方
 
-仅用于已停用、无人写入且已逐项审阅的小目录。先用资源归属检查核对入口、共享依赖和指令。按需用下列命令在指定目录查找 GitHub HTTPS 或 SSH 克隆。只匹配普通 .git/config，不跟随目录链接，结果不会直接用于删除。
+- 不查「资源库」、图片、影片、音乐、`node_modules` 和 Python 环境。没有权限或只在云端的文件不会下载，会列为没有查到。
+- 不查正在运行的旧会话，也不查只存在于 GitHub 上、本机没有的仓库。
+- 目前只支持技能。查找和退役按名字工作，以后可以扩展到脚本、工具和文件夹。
 
-```sh
-python3 -I -B Sources/retire.py discover owner/project ~/projects
-```
-
-私有输入文件示例为 `{"repository":"owner/project","roots":{"source":"~/projects/tool","runtime":"~/.local/share/tool"}}`。每个标签对应归档内一个目录。根目录必须位于主目录内至少两层，不能相互包含。最多 5 万项、256 MiB。备份包含隐藏文件、忽略项和本地 Git 历史。先排除凭据、私人对话、共享目录、活跃工作树、云占位文件及依赖 ACL 或扩展属性的数据。程序不判断文件归属，不能自动脱敏。仅处理可信、静止的目录。
-
-```sh
-python3 -I -B Sources/retire.py plan scope.json
-python3 -I -B Sources/retire.py backup scope.json --approve "$APPROVAL"
-python3 -I -B Sources/retire.py remove scope.json --approve "$APPROVAL"
-```
-
-审阅完整路径、内容和目标私有仓库后使用本次 plan 的 approval 值。backup 用已登录的 gh 上传到该私有仓库的专用 Release。remove 也会确保已备份，同一计划复用同一版本。两步都会重新下载 snapshot.tar，校验完整摘要与每个成员的路径、类型、内容、权限位或链接目标。任何差异都会中止。需要恢复时从对应 Release 下载并核对 SHA-256，再解包到空目录。时间戳、ACL 和扩展属性不在恢复范围内。
-
-删除前在原目录旁暂存并重新检查，逐项删除，最后检查原路径。多个目录的删除不具备事务性。中断后先核对终端记录的 .retire- 暂存路径和已下载验证的 Release，按需恢复缺失项。不要对残缺目录直接重新批准。完成后重新查找副本和入口。归档仓库须另行决定。
-
-### 技能清单与增量复查
-
-给上述命令加 `--catalog` 会按解析后的路径合并共享入口，保留不同路径的独立副本和同名差异。结果中的 definitions 包含内置和插件文件。skills 保留每项入口、来源、停用证据及冲突。旧 keep 字段仅兼容读取，已不参与判断。clients 以目录标签关联设置，例如 `{"items":{"kind":"gemini","settings":"~/example/config.json"}}`，支持 gemini 的插件开关和 claude 的插件及技能停用项。每次只提取相应开关，不保存设置正文。
-
-提供上次完整的同策略清单可在重启后复用目录名和文件摘要。比较设备、文件号、长度、修改和状态变更时间。目录变化只重新列举相关目录。reads 和 listings 分别表示本次读取的资源正文数与目录列举数。带有 retired 关键词的历史审计会重查正文。只信任自己的本地清单，策略变更或基线损坏时重新建一次。清单不能用于授权删除。
-
-`--catalog --codex` 显式启动本机 Homebrew Codex 的 app-server，查询主目录作用域的 skills/list，不启动模型任务。也可以用 `--catalog --codex-list FILE` 传入同一接口的 result。enabled 包含系统技能和清单外返回项。同名不同路径分别计数。附件超出预算或无法读取时保留清单，并在 unchecked、对应行和 alerts 报告未完成比对。启用数仅表示已验证客户端的下限，其他客户端、项目作用域和远程注入未核实时 complete 仍为 false。停用插件、删除缓存和撤销技能是不同操作。必须核对所属安装器、独有文件和恢复方式后再决定是否退役。
+清单可以把上次结果作为第二个参数传入，未变的目录和正文不重读。退出 0 表示检查完成，2 表示不完整，查看 `errors`。
