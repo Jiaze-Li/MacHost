@@ -51,13 +51,13 @@ def refused(path, label):
 base = Path(tempfile.mkdtemp(prefix="archive-lock-test.", dir="/private/tmp"))
 try:
     os.chmod(base, 0o755)
-    archive, copies, outside = base / "archive", base / "copies", base / "outside"
-    for folder in (archive, copies, outside):
+    archive, outside = base / "archive", base / "outside"
+    for folder in (archive, outside):
         folder.mkdir()
         os.chown(folder, USER, 20)
     expect(sh('echo old > "$1/old.dat"; mkdir "$1/PN1"; echo old > "$1/PN1/old.dat"; chmod 600 "$1/PN1/old.dat"', archive), "准备已有文件")
     folders = base / "folders.json"
-    folders.write_text(json.dumps({"archive": [str(archive)], "library": str(outside), "copies": str(copies)}))
+    folders.write_text(json.dumps([str(archive)]))
 
     expect(tool("lock", "--list", folders).returncode == 0, "自动处理能运行")
     expect((archive / "old.dat").stat().st_uid == USER, "一小时内变过的文件先跳过")

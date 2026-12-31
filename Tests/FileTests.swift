@@ -11,7 +11,7 @@ import SwiftUI
     expect(!model.locked && model.title.contains("没有安装"), "没有清单不能显示已锁好")
     try fm.createDirectory(at: archive, withIntermediateDirectories: true)
     try Data("sample".utf8).write(to: archive.appendingPathComponent("file"))
-    try JSONEncoder().encode(Folders(archive: [archive.path], library: home.path, copies: home.path + "/missing")).write(to: list)
+    try JSONEncoder().encode([archive.path, home.path + "/missing"]).write(to: list)
     await model.refresh(list: list.path)
     expect(!model.locked && model.folders.count == 2, "普通文件夹和不存在的文件夹都不能显示已锁好")
     expect(model.folders[0].report.waiting.count == 2 && model.folders[1].report.failed.count == 1, "分别说明原因")
