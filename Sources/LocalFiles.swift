@@ -11,6 +11,20 @@ struct FileReport: Decodable {
     let time, start: Double
     let count, threshold, skipped: Int
     let issues, growth: [String]
+    // Keep existing statistics readable without resetting the user's baseline.
+    var locationHints: [String] {
+        issues.map { item in
+            let fields = item.components(separatedBy: "  →  ")
+            guard fields.count == 2 else { return item }
+            let path = fields[0]
+            if path.hasPrefix("~/Library/LaunchAgents/") { return "启动项 · 核实安装来源  " + path }
+            if path.hasPrefix("~/.local/bin/") || path.hasPrefix("~/bin/") { return "命令 · 核实正本及调用方  " + path }
+            if path.hasPrefix("~/.") { return "配置 · 核实本机入口  " + path }
+            if path.hasSuffix(" 项") && path.contains(" 下 ") { return "整组核实 · 保留相对路径  " + path }
+            if fields[1].hasSuffix("/scripts") { return "源码线索 · 核实归属  " + path }
+            return "核实位置 · " + item
+        }
+    }
     let free, best, unattributed: Int64?
 
     var spaceSummary: String? {
@@ -163,8 +177,8 @@ struct LocalFilesPage: View {
                     Button(scanning ? "统计中…" : "重新统计") { scan(reset: false) }.disabled(scanning)
                 }
                 if failure { Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(.orange) }
-                card("东西放错了吗", "folder.badge.questionmark") {
-                    if let r = report { findings(r.issues, "已检查的位置符合约定") }
+                card("位置与来源待核实", "folder.badge.questionmark") {
+                    if let r = report { findings(r.locationHints, "已检查的位置符合约定") }
                     else { Text("等待统计") }
                 }
                 card("最近多了什么", "chart.line.uptrend.xyaxis") {
