@@ -17,7 +17,7 @@ struct RetirePlan: Decodable {
     let needed_by, unreadable: [String]
     let records: Records?
     let state: String?
-    let notes, new: [String]?
+    let notes, new, supplied: [String]?
     var clean: Bool { listed && bodies.isEmpty && references.isEmpty && plugins.isEmpty }
     var summary: String {
         guard clean else { return "本体 \(bodies.count + plugins.count) · 引用 \(references.count)" }
@@ -145,6 +145,7 @@ struct RetireSheet: View {
         if !plan.plugins.isEmpty {
             section("插件自带，请按整个插件管理", plan.plugins.map { ($0.plugin ?? "") + "   " + $0.path })
         }
+        if let supplied = plan.supplied, !supplied.isEmpty { section("插件文件里提到它，改了也会被更新覆盖，不影响退役", supplied) }
         if !plan.unclear.isEmpty {
             DisclosureGroup("只是同一个词，没有算作引用 · \(plan.unclear.count)") {
                 ForEach(plan.unclear, id: \.self) { Text($0.path + "\n" + ($0.text ?? "")).font(.caption).textSelection(.enabled) }

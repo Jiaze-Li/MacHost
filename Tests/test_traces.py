@@ -245,6 +245,32 @@ class Retirement(unittest.TestCase):
         plan = self.trace()
         self.assertEqual([p['plugin'] for p in plan['plugins']], ['market/tools'])
         self.assertFalse([b for b in plan['bodies'] if '/plugins/' in b['path']])
+        self.assertEqual(plan['supplied'], [])
+
+    def test_a_plugin_file_that_calls_the_skill_is_shown_and_does_not_block(self):
+        for place in ('cache/market/tools/1', 'marketplaces/shop'):
+            self.write(f'.codex/plugins/{place}/skills/other/SKILL.md', 'Then invoke `handoff`.')
+        caller = self.home / '.codex/plugins/cache/market/tools/1/skills/other/SKILL.md'
+        report = self.finish()
+        self.assertEqual((report['state'], report['supplied']), ('retired', [str(caller)]))
+        self.assertEqual(caller.read_text(), 'Then invoke `handoff`.')
+
+    def test_a_policy_kept_in_a_repository_takes_one_retirement_after_another(self):
+        text = self.policy.read_text()
+        self.policy.unlink()
+        self.policy = self.repo('dots', {'machost/resources.json': text}) / 'machost/resources.json'
+        self.assertEqual(self.finish()['state'], 'retired')
+        plan = self.run_script('--trace', 'planner')
+        self.assertEqual([(r['text'], r['auto']) for r in plan['references']], [('移除 mine/planner', True)])
+        confirm = self.base / 'second.json'
+        confirm.write_text(json.dumps(dict(bodies=[b['path'] for b in plan['bodies']], references=[
+            dict(path=r['path'], text=r['text'], new=None) for r in plan['references']])))
+        report = self.run_script('--retire', 'planner', '--confirm', confirm)
+        for _ in range(2):
+            self.merge_all()
+            report = self.run_script('--retire', 'planner')
+        policy = json.loads(self.policy.read_text())
+        self.assertEqual((report['state'], policy['links'], policy['retired']), ('retired', {}, ['handoff', 'planner']))
 
     def test_a_repository_with_unpushed_work_is_left_alone(self):
         clone = self.home / '.openclaw/skills/handoff'

@@ -592,7 +592,7 @@ class Traces:
     def __init__(self, policy):
         self.home = Path.home().resolve()
         self.policy = policy.resolve()
-        self.skills, self.links, self.texts, self.commands = [], [], [], []
+        self.skills, self.links, self.texts, self.commands, self.vendor = [], [], [], [], []
         self.repos, self.history, self.unreadable = [], [], []
         self.walk()
 
@@ -649,6 +649,8 @@ class Traces:
                         self.texts.append((path, owner, repo))
                     if hidden and folder.name in ('commands', 'agents', 'prompts') and low.endswith('.md'):
                         self.commands.append((path, repo))
+                elif owner and low.endswith('.md') and not {'marketplaces', 'vendor_imports'} & set(parts):
+                    self.vendor.append(path)
 
     def bodies(self, name):
         own = [s for s in self.skills if name in (s['path'].name, s['name'])]
@@ -683,6 +685,12 @@ class Traces:
                 calls += [dict(row, text=line, auto=auto) for line, auto in found]
                 unclear += [dict(row, text=line) for line in other]
         return calls, unclear
+
+    def supplied(self, name, bundled):
+        """Files of installed plugins that call the skill. Shown only: an edit there is lost with the next update."""
+        mentions = Mentions(name)
+        return [p for p in self.vendor if not any(b in p.parents for b in bundled)
+                and mentions.find(p, read_text(p))[0]]
 
     def tracked(self, name, roots):
         """Installers and markers in tracked code, plus a count of documents."""
@@ -795,7 +803,7 @@ def trace(policy, name, count=True):
     listed = json.loads(read_file(policy)).get('retired', [])
     return dict(name=name, listed=name in listed, bodies=bodies, references=calls + installers, unclear=unclear,
                 markers=markers, plugins=[dict(plugin=package(p), path=p) for p in bundled],
-                needed_by=sorted({r['skill'] for r in calls if r['skill']}),
+                supplied=found.supplied(name, bundled), needed_by=sorted({r['skill'] for r in calls if r['skill']}),
                 records=dict(found.records(name), documents=len(documents)) if count else None,
                 confirmed=(saved_folder(name) / 'confirm.json').is_file(), unreadable=found.unreadable, errors=[])
 
