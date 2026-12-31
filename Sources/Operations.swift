@@ -109,6 +109,7 @@ extension OperationArea {
 }
 
 private struct OperationsList: View {
+    @Environment(\.scenePhase) private var phase
     let area: OperationArea
     @State private var report: Operations?
     @State private var search = ""
@@ -119,6 +120,7 @@ private struct OperationsList: View {
     @State private var pending: Operations.Row?
     @State private var compared: String?
     @State private var revision = 0
+    @State private var latestLoad = UUID()
     @State private var baseline: URL?
 
     private func reload(_ file: URL? = nil) {
@@ -126,15 +128,21 @@ private struct OperationsList: View {
         revision += 1
     }
 
-    private func refresh() async {
+    private func refresh(automatic: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        // A detached load can outlive the view task that requested it.
+        let request = UUID()
+        latestLoad = request
         busy = true
         notice = ""
-        report = nil
-        group = ""
-        search = ""
+        if !automatic {
+            report = nil
+            group = ""
+            search = ""
+        }
         let source = area, file = baseline
         let result = await Task.detached(priority: .utility) { try? source.load(baseline: file) }.value
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, latestLoad == request else { return }
         report = result
         compared = file?.lastPathComponent
         differences = file != nil
@@ -234,7 +242,15 @@ private struct OperationsList: View {
                 }
             }
             Spacer(minLength: 0)
-        }.task(id: revision) { await refresh() }
+        }.task(id: area == .automation && phase != .active ? -1 : revision) {
+            guard area != .automation || phase == .active else { return }
+            await refresh(automatic: area == .automation && report != nil)
+            guard area == .automation else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+                await refresh(automatic: true)
+            }
+        }
         .alert("确认修改启动入口？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { row in
             Button("确认", role: .destructive) { apply(row) }
