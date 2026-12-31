@@ -105,27 +105,17 @@ CLIENTS = {
 }
 
 
-def trusted(conf, folder):
-    """Codex trusts a listed folder, its repository, or the main checkout of its worktree."""
-    folder, git = real(folder), ["git", "-C", folder, "rev-parse", "--path-format=absolute"]
-    ask = lambda what: subprocess.run([*git, what], capture_output=True, text=True).stdout.strip()
-    places = [folder, ask("--show-toplevel"), os.path.dirname(ask("--git-common-dir"))]
-    return any(p and f'[projects.{json.dumps(p, ensure_ascii=False)}]\ntrust_level = "trusted"' in conf for p in places)
-
-
 def run(name, args):
     exe, fixed = CLIENTS[name]
     data, config = protected()
     home = real(os.environ.get("CODEX_HOME", CODEX[0].parent))
-    api = name == "codex" and home != real(CODEX[0].parent)
-    if api:
-        # Keep checking the fallback profile used by direct invocations.
-        # The terminal editor must be inside the same boundary as its shell.
+    if name == "codex" and home != real(CODEX[0].parent):
+        # Same boundary as every other client; this only checks the fallback profile that direct starts rely on.
         conf = Path(home) / "config.toml"
         if conf != CODEX[1] or not same(codex_text(conf.read_text(), True, False), conf.read_text()):
             raise Stop(f"{conf} 没有科研数据保护；先在普通终端运行 guard.py install codex")
     cmd = [str(exe), *fixed, *args]
-    if not api and sandboxed():  # Never infer protection for the API editor from a failed sandbox launch.
+    if sandboxed():  # ours cannot be added here, so the one around us must already cover everything
         box, left = [], writable(data + config)
     else:
         box = ["/usr/bin/sandbox-exec", "-p", profile(data + config)]

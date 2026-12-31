@@ -123,10 +123,20 @@ main(['run', 'codex', *sys.argv[3:]])
         self.assertFalse((self.lib / "edit").exists(), "API editor created a protected file")
         self.assertEqual(result.stdout.strip(), "denied")
 
-    def test_separate_codex_home_is_not_widened(self):
+    def test_api_inside_another_sandbox_follows_the_same_rule_as_codex(self):
+        config, edit = self.codex_editor(); config = config.resolve()
+        api = config.parent.parent / ".codex-api"; api.mkdir(); (api / "config.toml").write_text("")
+        edit("install")
+        for home in (config.parent, api):
+            with self.subTest(home=home.name), mock.patch.dict(os.environ, CODEX_HOME=str(home)), \
+                    mock.patch.object(g, "CODEX", [config, api / "config.toml"]), mock.patch.object(g, "sandboxed", return_value=True):
+                with mock.patch.object(g, "writable", return_value=[]), self.assertRaisesRegex(AssertionError, "started"): g.run("codex", [])
+                self.assertEqual(g.os.execv.call_args[0][1], [str(g.CLIENTS["codex"][0]), "--no-daemon", "-s", "danger-full-access"])
+                with mock.patch.object(g, "writable", return_value=["/x"]), self.assertRaises(g.Stop): g.run("codex", [])
+
+    def test_direct_start_of_separate_codex_home_stays_read_only(self):
         t = os.path.realpath(self.tmp.name); conf = f'[projects."{t}/lib"]\ntrust_level = "trusted"\n'
         self.assertEqual(tomllib.loads(g.codex_text(conf, True, False))["default_permissions"], ":read-only")
-        self.assertTrue(g.trusted(conf, t + "/lib")); self.assertFalse(g.trusted(conf, t + "/sup"))
 
     def test_separate_codex_home_cannot_write_data_inside_its_workspace(self):
         t = pathlib.Path(os.path.realpath(self.tmp.name)); home = t / "codex"; home.mkdir()
