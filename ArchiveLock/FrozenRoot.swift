@@ -51,8 +51,10 @@ struct FrozenRoot: Codable, Equatable {
     static func disjoint(_ paths: [String], _ roots: [String], sensitive: Bool? = nil) throws {
         // All registered roots are on the service volume. Canonicalize both sides, including
         // system aliases of unavailable paths. Never fold case on a case-sensitive volume.
-        let caseSensitive = try sensitive ?? URL(fileURLWithPath: Folders.home)
-            .resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames ?? false
+        // /Library exists before the helper is installed, including in a clean build or recovery.
+        let volume = URL(fileURLWithPath: Folders.home).deletingLastPathComponent()
+        let caseSensitive = try sensitive ?? volume.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames ?? false
         func key(_ path: String) -> String {
             let physical = Freeze.physical(path)
             let result: String
