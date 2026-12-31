@@ -1,10 +1,33 @@
 import SwiftUI
 
 struct Operations: Codable {
+    struct Choice: Codable {
+        enum Kind: String, Codable {
+            case pause, restore, retire
+            var title: String {
+                switch self {
+                case .pause: "停用"
+                case .restore: "恢复"
+                case .retire: "退役"
+                }
+            }
+        }
+        let action: Kind
+        let token, detail: String
+    }
+
     struct Row: Codable {
         var group, title, detail, state: String
         var bytes: Int64?
         var label, action, token: String?
+        var purpose, trigger, result: String?
+        var actions: [Choice]?
+
+        func matches(_ search: String) -> Bool {
+            let fields = [title, state, detail, purpose, trigger, result].compactMap { $0 }
+            let commands = actions?.map { $0.action.title } ?? []
+            return search.isEmpty || (fields + commands).contains { $0.localizedCaseInsensitiveContains(search) }
+        }
     }
     var rows: [Row]
     var warnings: [String]
@@ -13,7 +36,7 @@ struct Operations: Codable {
     func visible(group: String, search: String, differences: Bool) -> [Row] {
         rows.filter { row in
             (group.isEmpty || row.group == group) && (!differences || row.state != "一致") &&
-            (search.isEmpty || [row.title, row.state, row.detail].contains { $0.localizedCaseInsensitiveContains(search) })
+            row.matches(search)
         }
     }
 
@@ -23,7 +46,7 @@ struct Operations: Codable {
         for row in rows {
             let key = [row.group, row.title]
             guard !row.title.isEmpty, !row.group.isEmpty, result[key] == nil,
-                  row.action == nil, row.token == nil, row.label == nil,
+                  row.actions == nil, row.action == nil, row.token == nil, row.label == nil,
                   ["待核实", "已记录"].contains(row.state) else { throw CocoaError(.fileReadCorruptFile) }
             result[key] = row
         }
@@ -48,12 +71,11 @@ struct Operations: Codable {
 }
 
 enum OperationArea: String, CaseIterable {
-    case automation = "脚本与任务", lifecycle = "停用与恢复", development = "开发环境", migration = "换机核对"
+    case automation = "脚本管理", development = "开发环境", migration = "换机核对"
 
     var code: String {
         switch self {
-        case .automation: OperationsScript.automation
-        case .lifecycle: OperationsScript.lifecycle
+        case .automation: OperationsScript.lifecycle
         case .development: OperationsScript.development
         case .migration: OperationsScript.migration
         }
@@ -64,7 +86,7 @@ enum OperationArea: String, CaseIterable {
     }
 
     func load(baseline: URL? = nil) throws -> Operations {
-        guard let reply = run(), reply.status == 0 else { throw CocoaError(.fileReadUnknown) }
+        guard let reply = run(self == .automation ? ["--inventory"] : []), reply.status == 0 else { throw CocoaError(.fileReadUnknown) }
         var result = try JSONDecoder().decode(Operations.self, from: reply.data)
         guard self == .migration else { return result }
         result.version = 1
@@ -100,8 +122,7 @@ struct OperationsPage: View {
 extension OperationArea {
     var hint: String {
         switch self {
-        case .automation: "退出码和业务结果分开核对。脚本提及仅按文件名匹配，停用前请检查调用方。"
-        case .lifecycle: "仅管理有唯一正本的五类个人任务。停用与恢复下次登录生效，当前会话不变。"
+        case .automation: "仅可管理已核实的个人启动项。停用和恢复下次登录生效，不影响当前会话。退出码不代表业务结果。"
         case .development: "本地快照 · 分配量可能重叠，不能相加。仅核对本用户的占用，不执行清理。"
         case .migration: "先在原机导出，再到新机选择清单对比。仅核对定义，数据、授权和业务结果需另行验证。"
         }
@@ -117,7 +138,12 @@ private struct OperationsList: View {
     @State private var differences = false
     @State private var busy = false
     @State private var notice = ""
-    @State private var pending: Operations.Row?
+    private struct Pending {
+        let title, label: String
+        let choice: Operations.Choice
+    }
+    @State private var pending: Pending?
+    @State private var applying = false
     @State private var compared: String?
     @State private var revision = 0
     @State private var latestLoad = UUID()
@@ -163,15 +189,18 @@ private struct OperationsList: View {
         } catch { notice = "保存失败，请选择可写的新文件名。" }
     }
 
-    private func apply(_ row: Operations.Row) {
-        guard area == .lifecycle, let action = row.action, let label = row.label, let token = row.token else { return }
+    private func apply(_ request: Pending) {
+        guard area == .automation, !applying else { return }
+        applying = true
+        let choice = request.choice
         busy = true
         Task {
             let reply = await Task.detached(priority: .utility) {
-                OperationArea.lifecycle.run([action, label, token])
+                OperationArea.automation.run([choice.action.rawValue, request.label, choice.token])
             }.value
-            await refresh()
-            let message = reply?.status == 0 ? row.detail : "无法确认操作成功，请重新核对入口、正本和保留区。"
+            await refresh(automatic: true)
+            applying = false
+            let message = reply?.status == 0 ? request.title + " · " + choice.detail : "无法确认操作成功，请重新核对入口、正本和保留区。"
             notice = message + (notice.isEmpty ? "" : " · " + notice)
         }
     }
@@ -193,7 +222,7 @@ private struct OperationsList: View {
             }
             Button(compared == nil ? "刷新" : "返回本机清单", systemImage: "arrow.clockwise") { reload() }
                 .keyboardShortcut("r")
-        }.disabled(busy)
+        }.disabled(busy || applying)
     }
 
     var body: some View {
@@ -215,7 +244,7 @@ private struct OperationsList: View {
                     if compared != nil { Toggle("隐藏一致项", isOn: $differences) }
                     Text("\(rows.count) / \(report.rows.count)").monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
-                    TextField("搜索名称、路径或状态", text: $search).textFieldStyle(.roundedBorder).frame(width: 245)
+                    TextField(area == .automation ? "搜索名称、用途、运行方式、状态或结果" : "搜索名称、路径或状态", text: $search).textFieldStyle(.roundedBorder).frame(width: 290)
                 }
                 if rows.isEmpty {
                     ContentUnavailableView("没有匹配记录", systemImage: "tray")
@@ -226,15 +255,27 @@ private struct OperationsList: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(row.group).font(.caption).foregroundStyle(.secondary)
                                 Text(row.title).font(.headline)
-                                Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                                if area == .automation {
+                                    if let purpose = row.purpose { Text(purpose).font(.callout) }
+                                    Text((row.trigger ?? "运行方式待核实") + " · " + (row.result ?? "运行结果待核实"))
+                                        .font(.callout).foregroundStyle(.secondary)
+                                    DisclosureGroup("查看详情") {
+                                        Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }.id(row.detail)
+                                } else {
+                                    Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                                }
                             }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                             VStack(alignment: .trailing, spacing: 6) {
                                 if let bytes = row.bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.headline) }
                                 Text(row.state).foregroundStyle(["待核实", "本机未见", "有变化", "占用未知"].contains(row.state) ? Color.orange : Color.secondary)
-                                if area == .lifecycle, let action = row.action {
-                                    Button(action == "pause" ? "停用…" : action == "restore" ? "恢复…" : "退役…") {
-                                        pending = row
-                                    }.buttonStyle(.bordered).disabled(busy)
+                                if area == .automation, let label = row.label, let actions = row.actions {
+                                    ForEach(actions, id: \.action) { choice in
+                                        Button(choice.action.title + "…") {
+                                            pending = Pending(title: row.title, label: label, choice: choice)
+                                        }.buttonStyle(.bordered).disabled(busy || applying)
+                                    }
                                 }
                             }
                         }.padding(.vertical, 6)
@@ -244,17 +285,17 @@ private struct OperationsList: View {
             Spacer(minLength: 0)
         }.task(id: area == .automation && phase != .active ? -1 : revision) {
             guard area != .automation || phase == .active else { return }
-            await refresh(automatic: area == .automation && report != nil)
+            if !applying { await refresh(automatic: area == .automation && report != nil) }
             guard area == .automation else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
-                await refresh(automatic: true)
+                if !applying && pending == nil { await refresh(automatic: true) }
             }
         }
         .alert("确认修改启动入口？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { row in
             Button("确认", role: .destructive) { apply(row) }
             Button("取消", role: .cancel) {}
-        } message: { row in Text(row.title + "\n" + row.detail) }
+        } message: { row in Text(row.choice.action.title + "「" + row.title + "」\n" + row.label + "\n" + row.choice.detail) }
     }
 }

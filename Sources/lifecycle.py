@@ -108,7 +108,57 @@ def _move(home, item, token):
         os.close(old)
 
 
+def inventory(home):
+    issues = []
+    notes = _notes(home, issues)
+    report = collect(home, notes)
+    rows, warnings = report['rows'], report['warnings']
+    installed = {r['label']: r for r in rows if 'label' in r}
+    warnings.extend(issues)
+    for label in SOURCES:
+        try:
+            choices = _choices(home, label)
+            if not choices:
+                continue
+            actions = [dict(action=item[0], detail=item[4], token=_token(item)) for item in choices]
+            if choices[0][0] == 'pause':
+                row = installed.get(label)
+                if row is None:
+                    raise ValueError('inventory changed')
+            else:
+                if label in installed:
+                    raise ValueError('inventory changed')
+                note = notes.get(label, {})
+                job = plistlib.loads(_read(choices[0][1], private=True))
+                path = _script_path(home, job)
+                state = choices[-1][3]
+                detail = [_text(note, 'purpose', '用途待核实'), label + ' · ' + _trigger(job),
+                          _script_detail(home, job), _evidence(home, label)]
+                row = dict(group='用户启动项', label=label, title=_text(note, 'name', label),
+                           state=state, purpose=detail[0], trigger=_trigger(job), result=detail[-1],
+                           scriptPath='~/' + str(path.relative_to(home)) if path else None,
+                           detail='\n'.join(filter(None, detail)))
+                rows.append(row)
+            row['actions'] = actions
+        except ERRORS:
+            warnings.append(label + ' 无法核实唯一正本或安全路径，禁止操作')
+    scripts = {r['scriptPath']: r for r in rows if r['group'] == '脚本正本'}
+    linked = set()
+    for row in rows:
+        path = row.get('scriptPath')
+        if row['group'] == '用户启动项' and path in scripts:
+            row['detail'] += '\n' + scripts[path]['detail']
+            linked.add(path)
+    report['rows'] = [r for r in rows if r['group'] != '脚本正本' or r['scriptPath'] not in linked]
+    for row in report['rows']:
+        row.pop('scriptPath', None)
+    return report
+
+
 def lifecycle(home, args):
+    if args == ['--inventory']:
+        print(json.dumps(inventory(home), ensure_ascii=False))
+        return 0
     if not args:
         rows, warnings = [], []
         for label in SOURCES:

@@ -31,7 +31,7 @@ import SwiftUI
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
     func picker(in view: NSView) -> NSSegmentedControl? {
-        if let control = view as? NSSegmentedControl, control.segmentCount >= 4 { return control }
+        if let control = view as? NSSegmentedControl, control.segmentCount >= 3 { return control }
         for child in view.subviews {
             if let control = picker(in: child) { return control }
         }
@@ -51,8 +51,8 @@ import SwiftUI
     ops.frame = CGRect(x: 0, y: 0, width: 860, height: 520)
     ops.layoutSubtreeIfNeeded()
     let tabs = picker(in: ops)
-    expect((0..<4).compactMap { tabs?.label(forSegment: $0) } == ["脚本与任务", "停用与恢复", "开发环境", "换机核对"],
-           "运维页提供清单、可逆操作、空间核查和换机核对入口")
+    expect(tabs?.segmentCount == 3 && (0..<3).compactMap { tabs?.label(forSegment: $0) } == ["脚本管理", "开发环境", "换机核对"],
+           "运维页提供脚本管理、开发环境和换机核对三个入口")
     let store = LocalStore(root: home)
     try fm.createDirectory(at: store.tidy, withIntermediateDirectories: true)
     expect(try! store.switches().isEmpty, "旧安装默认沿用现有规则")

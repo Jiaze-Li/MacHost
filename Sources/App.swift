@@ -11,7 +11,10 @@ enum Main {
             guard compare ? args.count == 2 && args[1].hasPrefix("/") : args.count == 1 else { exit(64) }
             let area: OperationArea = args[0] == "automation" ? .automation : args[0] == "development" ? .development : .migration
             do {
-                let result = try area.load(baseline: compare ? URL(fileURLWithPath: args[1]) : nil)
+                var result = try area.load(baseline: compare ? URL(fileURLWithPath: args[1]) : nil)
+                if area == .automation {
+                    for index in result.rows.indices { result.rows[index].actions = nil }
+                }
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
                 FileHandle.standardOutput.write(try encoder.encode(result))
