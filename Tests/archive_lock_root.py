@@ -101,6 +101,8 @@ try:
         expect(path.stat().st_uid == 0 and not sh('echo x >> "$1"', path), f"自动处理后不能改内容：{path.name}")
         refused(path, f"自动处理后：{path.name}")
     victim.unlink()
+    expect(user(TOOL, "status", "--list", folders).returncode == 1, "还没处理的文件会显示没锁上")
+    expect(tool("lock", "--now", "--list", folders).returncode == 0, "链接去掉后能锁上")
     expect(user(TOOL, "status", "--list", folders).returncode == 0, "状态显示已锁好")
 
     target = archive / "PN1/old.dat"
