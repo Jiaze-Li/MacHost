@@ -7,8 +7,8 @@ struct LockedFolder: Identifiable {
 }
 
 @MainActor final class FileProtectionModel: ObservableObject {
-    enum Section { case files, overview, resources, local }
-    @Published var section = Section.files
+    enum Section { case home, files, overview, resources, local }
+    @Published var section = Section.home
     var showingFiles: Bool { section == .files }
     @Published private(set) var folders = [LockedFolder]()
     @Published private(set) var checkedAt: Date?
@@ -19,9 +19,11 @@ struct LockedFolder: Identifiable {
     }
 
     func refresh(list: String = Folders.installed) async {
-        folders = await Task.detached(priority: .utility) {
+        let result = await Task.detached(priority: .utility) {
             ((try? Folders.load(list)) ?? []).map { LockedFolder(path: $0, report: Lock.run([$0])) }
         }.value
+        guard !Task.isCancelled else { return }
+        folders = result
         checkedAt = Date()
     }
 }
@@ -31,12 +33,13 @@ struct DashboardPicker: View {
 
     var body: some View {
         Picker("主窗口页面", selection: $model.section) {
+            Text("首页").tag(FileProtectionModel.Section.home)
             Text("文件保护").tag(FileProtectionModel.Section.files)
             Text("本机概览").tag(FileProtectionModel.Section.overview)
             Text("本机文件").tag(FileProtectionModel.Section.local)
             Text("资源管理").tag(FileProtectionModel.Section.resources)
         }
-        .labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(width: 402)
+        .labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(width: 456)
     }
 }
 

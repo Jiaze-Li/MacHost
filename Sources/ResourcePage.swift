@@ -40,7 +40,7 @@ struct ResourceReport: Decodable {
     struct Skill: Decodable {
         let name, target, source, status, duplicate: String
         let entries, disabled: [String]
-        let collision: Bool
+        let collision, conflict: Bool
         let package: String?
     }
     struct Entry: Decodable { let path: String; let lock_hint: String? }
@@ -78,7 +78,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     private var pending = false
     private var pendingProbe = false
     private var pendingTraces = false
-    private var recovering = false
+    private(set) var recovering = false
     private var stopped = false
     init(policy: String? = nil, home: String? = nil) { (self.policy, self.home) = (policy, home) }
 
@@ -104,7 +104,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     var rows: [ResourceReport.Skill] {
         (report?.skills ?? []).filter { row in
             switch filter {
-            case .issues: if !row.collision && !["variant", "unchecked"].contains(row.duplicate) && row.status != "dangling" { return false }
+            case .issues: if !row.conflict && !row.collision && !["variant", "unchecked"].contains(row.duplicate) && row.status != "dangling" { return false }
             case .duplicates: if row.duplicate != "copy" { return false }
             case .shared: if row.entries.count < 2 { return false }
             case .disabled: if row.status != "disabled" { return false }
@@ -289,7 +289,7 @@ struct ResourcePage: View {
                 }
             }
             Spacer(minLength: 0)
-        }.task { await model.refresh(traces: true) }.onDisappear { model.stop() }
+        }.task { await model.refresh(traces: true) }
         .sheet(isPresented: Binding(get: { model.retiring != nil }, set: { if !$0 { model.retiring = nil } })) {
             if let retiring = model.retiring {
                 RetireSheet(model: retiring) {
@@ -330,7 +330,7 @@ struct ResourcePage: View {
         } label: {
             HStack {
                 Text(row.name).fontWeight(.medium)
-                if row.duplicate == "variant" { Text("同名异版").foregroundStyle(.orange) }
+                if row.conflict || row.duplicate == "variant" { Text("同名异版").foregroundStyle(.orange) }
                 if row.package == nil {
                     Text(users.joined(separator: "、")).foregroundStyle(.secondary)
                     if !callers.isEmpty { Text("被引用 \(Set(callers.map(\.path)).count)").foregroundStyle(.secondary) }

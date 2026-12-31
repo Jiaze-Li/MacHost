@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/LocalFiles.swift .build/FileScript.swift Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := Sources/Home.swift Sources/LocalFiles.swift .build/FileScript.swift Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift Sources/Runaway.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.

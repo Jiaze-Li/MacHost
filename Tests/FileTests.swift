@@ -31,18 +31,18 @@ import SwiftUI
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
     func picker(in view: NSView) -> NSSegmentedControl? {
-        if let control = view as? NSSegmentedControl, control.segmentCount == 4 { return control }
+        if let control = view as? NSSegmentedControl, control.segmentCount >= 4 { return control }
         for child in view.subviews {
             if let control = picker(in: child) { return control }
         }
         return nil
     }
-    guard let navigation = picker(in: host) else { fatalError("缺少包含资源管理的四段导航") }
-    expect(model.showingFiles && navigation.selectedSegment == 0, "默认打开文件保护")
-    for index in [1, 2, 3, 0] {
+    guard let navigation = picker(in: host) else { fatalError("缺少主导航") }
+    expect(navigation.label(forSegment: 0) == "首页" && navigation.selectedSegment == 0, "默认打开首页")
+    for index in [1, 2, 3, 4] {
         navigation.selectedSegment = index
         expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
-        expect(model.section == [.files, .overview, .local, .resources][index], "页面选择与资源管理切换")
+        expect(model.section == [.files, .overview, .local, .resources][index - 1], "页面选择与资源管理切换")
     }
     let store = LocalStore(root: home)
     try fm.createDirectory(at: store.tidy, withIntermediateDirectories: true)
@@ -55,6 +55,17 @@ import SwiftUI
     let record = #"{"time":1,"applied":false,"freed":2,"removed":["sample"],"errors":[]}"#
     try Data((record + "\n").utf8).write(to: log)
     expect(try! store.history().first?.applied == false, "历史预览不算已清理")
+    let missing = HomeSummary(store: store)
+    expect(missing.locations == "待核实" && missing.growth == "待核实", "没有文件统计时不能显示零")
+    let stats = home.appending(path: "MacHost/files.json")
+    try fm.createDirectory(at: stats.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let sample = #"{"time":2,"start":1,"count":20,"threshold":10,"skipped":1,"issues":["a","b"],"growth":[]}"#
+    try Data(sample.utf8).write(to: stats)
+    let summary = HomeSummary(store: store)
+    expect(summary.locations == "2 组" && summary.growth == "0 组", "首页区分文件位置提示与增长记录")
+    expect(summary.tidy == "仅预览", "首页不得把预览写成已清理")
+    try Data(record.replacingOccurrences(of: "false", with: "true").utf8).write(to: log)
+    expect(HomeSummary(store: store).tidy == "已执行", "首页标明实际执行")
     let inventory = home.appending(path: "skills.json")
     let skillRoot = home.appending(path: "Skills")
     let skillDir = skillRoot.appending(path: "sample")
@@ -62,6 +73,7 @@ import SwiftUI
     try Data("test".utf8).write(to: skillDir.appending(path: "SKILL.md"))
     let resources = ResourceModel(policy: inventory.path, home: home.path)
     await resources.refresh()
+    expect(resources.conflictSummary == "待核实", "技能不可读不显示零冲突")
     expect(!resources.warning.isEmpty && resources.report == nil, "配置缺失不能显示成功")
     try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path]])
         .write(to: inventory)
@@ -91,6 +103,53 @@ import SwiftUI
     page.cacheDisplay(in: page.bounds, to: rendered)
     try rendered.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/resources.png"))
+    expect(resources.conflictSummary == "0 组", "断链单独统计，不计入同名冲突")
+    let second = home.appending(path: "Other/sample")
+    try fm.createDirectory(at: second, withIntermediateDirectories: true)
+    try Data("different".utf8).write(to: second.appending(path: "SKILL.md"))
+    try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path, "other": second.deletingLastPathComponent().path]])
+        .write(to: inventory, options: .atomic)
+    await resources.refresh()
+    // A file event may already be refreshing the old policy. Wait for both roots.
+    for _ in 0..<50 {
+        if resources.report?.skills.count == 3 { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    resources.query = "missing"
+    expect(resources.conflictSummary == "1 组", "同名异版按名称计一组，不受搜索框影响")
+    model.section = .home
+    var selectedJobs = false
+    let note = try Note.decode(Data(#"{"known":{"name":"示例","purpose":"检查"}}"#.utf8))
+    let details = HomeDetails(files: model, resources: resources, summary: summary,
+                              jobs: [Job(id: "known", note: note["known"], agent: nil),
+                                     Job(id: "other", note: nil, agent: nil)]) { selectedJobs = true }
+    expect(details.undocumented == "1 条", "首页只统计未登记用途的条目")
+    let preview = NSHostingView(rootView: details.frame(width: 860).padding(20).background(Color(nsColor: .windowBackgroundColor)))
+    preview.frame = CGRect(origin: .zero, size: preview.fittingSize)
+    preview.layoutSubtreeIfNeeded()
+    let bitmapHome = preview.bitmapImageRepForCachingDisplay(in: preview.bounds)!
+    preview.cacheDisplay(in: preview.bounds, to: bitmapHome)
+    try bitmapHome.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: ".build/home.png"))
+    details.open(.overview)
+    expect(selectedJobs && model.section == .overview, "从未登记用途跳到其他启动项")
+    details.open(.local)
+    expect(model.section == .local, "从文件提示打开本机文件")
+    details.open(.files)
+    expect(model.showingFiles, "从归档状态打开文件保护")
+    details.open(.resources)
+    expect(model.section == .resources && resources.query.isEmpty && resources.filter == .issues,
+           "从技能提示进入冲突或断链，清除旧搜索")
+    expect(resources.rows.filter { $0.name == "sample" }.count == 2, "详情能看到冲突的两份技能")
+    resources.stop()
+    try Data("{".utf8).write(to: inventory, options: .atomic)
+    await resources.refresh()
+    for _ in 0..<50 {
+        if !resources.loading { break }
+        try await Task.sleep(for: .milliseconds(100))
+    }
+    expect(resources.report != nil && !resources.warning.isEmpty && resources.conflictSummary == "待核实",
+           "详情可保留旧清单，首页不得显示过期冲突数")
     resources.stop()
     try await testRetirePage(home: home.appending(path: "Person"))
     try Data("{".utf8).write(to: inventory, options: .atomic)
