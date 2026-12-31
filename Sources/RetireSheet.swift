@@ -48,6 +48,8 @@ struct RetirePlan: Decodable {
 
     func confirm() async {
         guard let plan, ready else { return }
+        // Null for unsaved work means that no wording was given. When it can be changed later,
+        // the script answers "changed" and the line appears here to be filled in.
         let references = plan.references.map { item -> [String: Any] in
             let edit = item.auto == true ? nil : edits[item.text ?? ""]
             return ["path": item.path, "text": item.text ?? "", "new": edit as Any? ?? NSNull()]

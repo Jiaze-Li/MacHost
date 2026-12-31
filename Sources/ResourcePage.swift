@@ -19,12 +19,14 @@ enum SkillCatalog {
         var args = ["--catalog"]
         if codex { args.append("--codex") }
         if traces { args.append("--traces") }
+        // Both attempts share one budget, just below the 38 seconds that the daily check waits.
+        let end = Date().addingTimeInterval(36)
         var reply: SystemTool.Reply?
         if policy == nil && fm.fileExists(atPath: cache.path) {
-            reply = run([cache.path] + args, timeout: 18)
+            reply = run([cache.path] + args, timeout: end.timeIntervalSinceNow)
         }
         if reply == nil || (reply?.status != 0 && !codex) {
-            reply = run(policy: policy, home: home, args, timeout: 18)
+            reply = run(policy: policy, home: home, args, timeout: max(1, end.timeIntervalSinceNow))
         }
         if let reply, reply.status == 0, policy == nil {
             try? fm.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
