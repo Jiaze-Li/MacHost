@@ -322,6 +322,14 @@ class Retirement(unittest.TestCase):
         report = self.finish()
         self.assertEqual((report['state'], report['bodies'], report['references']), ('unchecked', [], []))
 
+    def test_a_failed_reference_search_keeps_the_inventory(self):
+        policy = json.loads(self.policy.read_text())
+        for names in ('handoff', ['two words']):
+            self.policy.write_text(json.dumps(dict(policy, retired=names)))
+            report = self.run_script('--catalog', '--traces', code=2)
+            self.assertEqual(report['errors'], ['references incomplete invalid retired names'])
+            self.assertEqual([s['name'] for s in report['skills']], ['handoff'])
+
     def test_unreadable_folder_is_reported(self):
         folder = self.home / 'private'
         folder.mkdir()

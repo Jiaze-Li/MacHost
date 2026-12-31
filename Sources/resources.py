@@ -983,10 +983,10 @@ def live(result, policy, path, before=None):
         result.update({k: (before or {}).get(k) for k in keys})
         result['alerts'] += [a for a in (before or {}).get('alerts', []) if a.startswith('retired ')]
         return
-    found = Traces(path)
     retired = policy.get('retired', [])
-    if not isinstance(retired, list) or not all(isinstance(n, str) for n in retired):
+    if not isinstance(retired, list) or not all(isinstance(n, str) and re.fullmatch(r'\w[\w.:-]*', n) for n in retired):
         raise ValueError('invalid retired names')
+    found = Traces(path)
     names = {s['name'] for s in found.skills if not s['bundled']} | set(retired)
     names = {n for n in names if re.fullmatch(r'\w[\w.:-]*', n)}
     calls, _ = found.references(sorted(names))
@@ -1056,7 +1056,11 @@ def main():
             elif args.codex:
                 evidence = codex_list()
             catalog(result, policy, audit, evidence)
-            live(result, policy, args.policy if args.traces else None, before)
+            try:
+                live(result, policy, args.policy if args.traces else None, before)
+            except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError) as exc:
+                # The inventory is complete by now. Say what failed and keep it.
+                result['errors'].append('references incomplete ' + str(exc))
             result.update(assets=audit.assets, reads=audit.reads, listings=audit.listings)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError,
             subprocess.TimeoutExpired) as exc:
