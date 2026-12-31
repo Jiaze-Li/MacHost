@@ -128,3 +128,23 @@ python3 -I -B Sources/resources.py policy.json first.json > second.json
 - records 给出入口与最终路径。sources 按路径归类，未知保留 unknown。可选 lock 读取 skills 下各名称的 source 作为线索。名称取简单的前置 name 字段或目录名。conflict 表示同名正文哈希不同，可能来自内置版本差异。只比较 SKILL.md，不证明辅助脚本一致。alerts 标出断链、退役入口、疑似引用和遗留组件。mentions 保留正文中的其他同词命中，均需结合行号判断。只搜现役入口正文，不分析间接调用。
 - tools 按名称列出角色和路径。目录只查存在性，文件比较 SHA-256。退役工具保留 source 和 archive，其他仍存在的角色提示复核。核对独有修改与恢复路径后再另行决定如何处置。
 - 每次最多枚举 4096 项，单文件 1 MiB，资源内容合计 32 MiB。退出 0 表示完成指定检查，仍须看 alerts。退出 2 表示检查不完整，查看 errors。仅用同一策略下完整的上次输出比较 added、changed 和 removed。中断后丢弃未完成的输出，沿用上次成功记录重跑。扫描期间文件也可能变化，结果只代表本次观察。
+
+## 退役独立工具
+
+仅用于已停用、无人写入且已逐项审阅的小目录。先用资源归属检查核对入口、共享依赖和指令。按需用下列命令在指定目录查找 GitHub HTTPS 或 SSH 克隆。只匹配普通 .git/config，不跟随目录链接，结果不会直接用于删除。
+
+```sh
+python3 -I -B Sources/retire.py discover owner/project ~/projects
+```
+
+私有输入文件示例为 `{"repository":"owner/project","roots":{"source":"~/projects/tool","runtime":"~/.local/share/tool"}}`。每个标签对应归档内一个目录。根目录必须位于主目录内至少两层，不能相互包含。最多 5 万项、256 MiB。备份包含隐藏文件、忽略项和本地 Git 历史。先排除凭据、私人对话、共享目录、活跃工作树、云占位文件及依赖 ACL 或扩展属性的数据。程序不判断文件归属，不能自动脱敏。仅处理可信、静止的目录。
+
+```sh
+python3 -I -B Sources/retire.py plan scope.json
+python3 -I -B Sources/retire.py backup scope.json --approve "$APPROVAL"
+python3 -I -B Sources/retire.py remove scope.json --approve "$APPROVAL"
+```
+
+审阅完整路径、内容和目标私有仓库后使用本次 plan 的 approval 值。backup 用已登录的 gh 上传到该私有仓库的专用 Release。remove 也会确保已备份，同一计划复用同一版本。两步都会重新下载 snapshot.tar，校验完整摘要与每个成员的路径、类型、内容、权限位或链接目标。任何差异都会中止。需要恢复时从对应 Release 下载并核对 SHA-256，再解包到空目录。时间戳、ACL 和扩展属性不在恢复范围内。
+
+删除前在原目录旁暂存并重新检查，逐项删除，最后检查原路径。多个目录的删除不具备事务性。中断后先核对终端记录的 .retire- 暂存路径和已下载验证的 Release，按需恢复缺失项。不要对残缺目录直接重新批准。完成后重新查找副本和入口。归档仓库须另行决定。

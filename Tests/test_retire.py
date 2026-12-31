@@ -1,0 +1,119 @@
+"""Exercise retirement with disposable files and a fake remote."""
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Sources"))
+import retire
+
+
+class Retirement(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.root = self.home / "apps" / "sample"
+        self.root.mkdir(parents=True)
+        self.file = self.root / "run"
+        self.file.write_text("one")
+        self.alias = self.root / "alias"
+        self.alias.symlink_to("run")
+        self.remote = self.home / "remote.tar.gz"
+        self.spec = {"repository": "owner/tool", "roots": {"tool": str(self.root)}}
+        mocked = patch.object(retire.Path, "home", return_value=self.home)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+        self.token = retire.plan(self.spec)["approval"]
+
+    def transfer(self, repo, tag, archive, download):
+        if not self.remote.exists():
+            shutil.copyfile(archive, self.remote)
+        shutil.copyfile(self.remote, download)
+
+    def test_restore_then_remove(self):
+        with patch.object(retire, "transfer", self.transfer):
+            retire.apply(self.spec, self.token, False)
+            self.assertTrue(self.file.exists())
+            retire.apply(self.spec, self.token, True)
+        self.assertFalse(self.root.exists())
+        self.assertTrue(self.remote.is_file())
+
+    def test_changed_approval(self):
+        self.file.write_text("different")
+        with patch.object(retire, "transfer") as remote, self.assertRaises(ValueError):
+            retire.apply(self.spec, self.token, True)
+        remote.assert_not_called()
+        self.assertTrue(self.file.exists())
+
+    def test_corrupt_download(self):
+        self.remote.write_bytes(b"truncated")
+        with patch.object(retire, "transfer", self.transfer), self.assertRaises(ValueError):
+            retire.apply(self.spec, self.token, True)
+        self.assertTrue(self.file.exists())
+
+    def test_change_during_upload(self):
+        def drift(*args):
+            self.transfer(*args)
+            (self.root / "new").write_text("another writer")
+        with patch.object(retire, "transfer", drift), self.assertRaises(ValueError):
+            retire.apply(self.spec, self.token, True)
+        self.assertTrue(self.file.exists())
+        self.assertTrue((self.root / "new").exists())
+
+    def test_unsafe_paths(self):
+        for bad in [self.home, self.home / "apps", self.alias, Path("/")]:
+            with self.assertRaises(ValueError):
+                retire.plan(dict(self.spec, roots={"bad": str(bad)}))
+        self.alias.unlink()
+        (self.home / "outside").touch()
+        self.alias.symlink_to("../../outside")
+        with self.assertRaises(ValueError):
+            retire.plan(self.spec)
+
+    def test_discover_unexpected_name(self):
+        config = self.root / '.git/config'
+        config.parent.mkdir()
+        config.write_text('[remote "origin"]\n  url = git@github.com:owner/tool.git\n')
+        self.assertEqual(retire.discover('owner/tool', [self.home]), [str(self.root)])
+        self.assertFalse(retire.discover('owner/other', [self.home]))
+
+    def test_unreviewed_child_survives(self):
+        original = retire.remove_tree
+        def race(parent, name, key, entries):
+            if key == 'tool':
+                fd = os.open(name + '/added', os.O_CREAT | os.O_WRONLY, dir_fd=parent)
+                os.close(fd)
+            original(parent, name, key, entries)
+        with patch.object(retire, 'transfer', self.transfer), patch.object(retire, 'remove_tree', race):
+            with self.assertRaises(ValueError):
+                retire.apply(self.spec, self.token, True)
+        self.assertTrue((self.root / 'added').is_file())
+
+    def test_public_repository(self):
+        with patch.object(retire, "gh", return_value='{"private":false}'), self.assertRaises(ValueError):
+            retire.apply(self.spec, self.token, True)
+        self.assertTrue(self.file.exists())
+
+    def test_partial_stage(self):
+        second = self.home / "apps" / "other"
+        second.mkdir()
+        self.spec["roots"]["other"] = str(second)
+        token = retire.plan(self.spec)["approval"]
+        real = os.rename
+        def fail_second(src, dst):
+            if Path(src) == second:
+                raise OSError("busy")
+            real(src, dst)
+        with patch.object(retire, "transfer", self.transfer), patch.object(os, "rename", fail_second):
+            with self.assertRaises(OSError):
+                retire.apply(self.spec, token, True)
+        self.assertTrue(self.file.exists())
+        self.assertTrue(second.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
