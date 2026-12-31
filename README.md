@@ -117,9 +117,13 @@ GUARD="$HOME/dotfiles/data-guard/guard.py"
 
 ## 资源管理
 
-在「资源管理」按技能、来源或路径搜索，展开查看共享入口、安装记录与目标。拟保留和退役预览只按名称匹配，不能用来直接删除同名副本。仅「核对 Codex」会启动本地 Codex app-server 查询当前用户目录的启用项，包含系统项。其他客户端未核实，单个客户端未超限也不表示全局达标。
+在「资源管理」按技能、来源或路径搜索，展开查看共享入口、安装记录与目标。按解析路径归并共享引用。独立副本的正文、附属文件、相对目录及链接文本相同，不代表可跨宿主删除。仅「核对 Codex」会启动本地 Codex app-server 查询当前用户目录的启用项，包含系统项。其他客户端未核实，单个客户端未超限也不表示全局达标。
 
-应用与 `skill-catalog` 共用下方检查器。默认读取 `~/dotfiles/machost/resources.json`，成功后将可重建的快照写到 `~/Library/Caches/MacHost/skill-catalog.json`。可选绝对路径参数用于无缓存检查。策略的 `keep` 是候选名称列表，`clients` 按范围标签指定 `kind`（claude 或 gemini）和 `settings` 路径。页面打开期间监听文件变化，系统限制递归监听时提示手动刷新。每次更新复核元数据，复用未变目录清单和文件摘要，策略变更或缓存损坏可在普通刷新时重建。设置了退役关键词时重新检查正文。
+应用与 `skill-catalog` 共用下方检查器。默认读取 `~/dotfiles/machost/resources.json`，成功后将可重建的快照写到 `~/Library/Caches/MacHost/skill-catalog.json`。可选绝对路径参数用于无缓存检查。`clients` 按范围标签指定 `kind`（claude 或 gemini）和 `settings` 路径。页面打开期间监听文件变化，系统限制递归监听时提示手动刷新。每次更新复核元数据，复用未变目录清单和文件摘要，策略变更或缓存损坏可在普通刷新时重建。设置了退役关键词时重新检查正文。
+
+### 按需恢复个人技能引用
+
+在可信私有策略中添加 `"links":{"personal/demo":["shared","claude"]}`，其中 personal 是 sources 中的正本父目录，shared 和 claude 是 roots 中已有的真实目录。每项以目录名匹配。先运行 `skill-catalog` 检查 alerts，再显式运行 `skill-links`。两个命令均可传入可信配置的绝对路径。后者只创建缺失的目录链接，遇到占位文件、错误目标或断链时拒绝替换。创建期间出现错误可能已部分完成，重新核对后可重试。日常巡检和界面不会主动建链或删除文件。可用 `"absent":["shared/old"]` 监测特定入口重新出现，不影响其他客户端的同名技能。
 
 ## 资源归属检查
 
@@ -142,7 +146,7 @@ python3 -I -B Sources/resources.py policy.json first.json > second.json
 - 只使用可信的本地策略和目录。路径为绝对路径或以 ~ 开头。roots 检查一级非隐藏目录和链接中的 SKILL.md，隐藏的系统目录要单列。containers 指定另查的容器（如 shared/synced），synced 扫描容器下各账户。plugins 扫描 市场/包/版本/skills，packages 扫描 包/skills，跳过包层链接和隐藏项。缓存只记录文件，不证明已启用。未检查项目内技能、市场目录、客户端实际加载顺序和运行中的旧会话。
 - records 给出入口与最终路径。sources 按路径归类，未知保留 unknown。可选 lock 读取 skills 下各名称的 source 作为线索。名称取简单的前置 name 字段或目录名。conflict 表示同名正文哈希不同，可能来自内置版本差异。只比较 SKILL.md，不证明辅助脚本一致。alerts 标出断链、退役入口、疑似引用和遗留组件。mentions 保留正文中的其他同词命中，均需结合行号判断。只搜现役入口正文，不分析间接调用。
 - tools 按名称列出角色和路径。目录只查存在性，文件比较 SHA-256。退役工具保留 source 和 archive，其他仍存在的角色提示复核。核对独有修改与恢复路径后再另行决定如何处置。
-- 每次最多枚举 4096 项，单文件 1 MiB，资源内容合计 32 MiB。退出 0 表示完成指定检查，仍须看 alerts。退出 2 表示检查不完整，查看 errors。仅用同一策略下完整的上次输出比较 added、changed 和 removed。中断后丢弃未完成的输出，沿用上次成功记录重跑。扫描期间文件也可能变化，结果只代表本次观察。
+- 每次最多枚举 4096 项，单个入口文件 1 MiB，资源内容含同正文副本的附件合计 32 MiB。退出 0 表示完成指定检查，仍须看 alerts。退出 2 表示检查不完整，查看 errors。仅用同一策略下完整的上次输出比较 added、changed 和 removed。中断后丢弃未完成的输出，沿用上次成功记录重跑。扫描期间文件也可能变化，结果只代表本次观察。
 
 ## 退役独立工具
 
@@ -166,8 +170,8 @@ python3 -I -B Sources/retire.py remove scope.json --approve "$APPROVAL"
 
 ### 技能清单与增量复查
 
-给上述命令加 `--catalog` 会按解析后的路径合并共享入口，保留不同路径的独立副本和同名差异。结果中的 definitions 包含内置和插件文件。skills 保留每项入口、来源、停用证据、冲突和候选建议。keep 是本机建议保留的名称列表，不会写入客户端。clients 以目录标签关联设置，例如 `{"items":{"kind":"gemini","settings":"~/example/config.json"}}`，支持 gemini 的插件开关和 claude 的插件及技能停用项。每次只提取相应开关，不保存设置正文。
+给上述命令加 `--catalog` 会按解析后的路径合并共享入口，保留不同路径的独立副本和同名差异。结果中的 definitions 包含内置和插件文件。skills 保留每项入口、来源、停用证据及冲突。旧 keep 字段仅兼容读取，已不参与判断。clients 以目录标签关联设置，例如 `{"items":{"kind":"gemini","settings":"~/example/config.json"}}`，支持 gemini 的插件开关和 claude 的插件及技能停用项。每次只提取相应开关，不保存设置正文。
 
 提供上次完整的同策略清单可在重启后复用目录名和文件摘要。比较设备、文件号、长度、修改和状态变更时间。目录变化只重新列举相关目录。reads 和 listings 分别表示本次读取的资源正文数与目录列举数。带有 retired 关键词的历史审计会重查正文。只信任自己的本地清单，策略变更或基线损坏时重新建一次。清单不能用于授权删除。
 
-`--catalog --codex` 显式启动本机 Homebrew Codex 的 app-server，查询主目录作用域的 skills/list，不启动模型任务。也可以用 `--catalog --codex-list FILE` 传入同一接口的 result。enabled 包含系统技能和清单外返回项。同名不同路径分别计数。这个数仅表示已验证客户端的下限，其他客户端、项目作用域和远程注入未核实时 complete 仍为 false。停用插件、删除缓存和撤销技能是不同操作。必须核对所属安装器、独有文件和恢复方式后再决定是否退役。
+`--catalog --codex` 显式启动本机 Homebrew Codex 的 app-server，查询主目录作用域的 skills/list，不启动模型任务。也可以用 `--catalog --codex-list FILE` 传入同一接口的 result。enabled 包含系统技能和清单外返回项。同名不同路径分别计数。附件超出预算或无法读取时保留清单，并在 unchecked、对应行和 alerts 报告未完成比对。启用数仅表示已验证客户端的下限，其他客户端、项目作用域和远程注入未核实时 complete 仍为 false。停用插件、删除缓存和撤销技能是不同操作。必须核对所属安装器、独有文件和恢复方式后再决定是否退役。

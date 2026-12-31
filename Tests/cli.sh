@@ -69,3 +69,12 @@ printf '{"roots":{"client":"%s/skills"}}' "$fixture" > "$fixture/policy.json"
 /usr/bin/python3 -I -B -c 'import json,sys
 r=json.load(open(sys.argv[1]))
 assert r["definitions"]==2 and len(r["skills"])==2 and "dangling client/stale" in r["alerts"]' "$fixture/report.json"
+
+# Repair requires physical destinations. macOS temporary paths may use /var.
+fixture=$(cd "$fixture" && pwd -P)
+mkdir -p "$fixture/repo/demo"
+echo body > "$fixture/repo/demo/SKILL.md"
+printf '{"roots":{"client":"%s/skills"},"sources":{"mine":"%s/repo"},"links":{"mine/demo":["client"]}}' "$fixture" "$fixture" > "$fixture/links.json"
+"$bin" skill-links "$fixture/links.json"
+test -L "$fixture/skills/demo"
+test "$fixture/skills/demo" -ef "$fixture/repo/demo"
