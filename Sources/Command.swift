@@ -79,30 +79,3 @@ extension Command {
         }
     }
 }
-
-/// Presentation of the local policy owner's audit. No client is launched.
-struct PermissionReport: Decodable {
-    let data, config: Int
-    let clients: [String: String]
-    let deletionOnly: [String]
-
-    init(_ input: Data) throws {
-        self = try JSONDecoder().decode(Self.self, from: input)
-        let unsafe = CharacterSet.controlCharacters.union(.newlines)
-        guard input.count <= 262144, data > 0, config >= 0,
-              Set(["shell", "codex", "codex-api", "claude", "swift"]).isSubset(of: clients.keys),
-              clients.values.allSatisfy({ ["match", "missing", "drift"].contains($0) }),
-              (deletionOnly + clients.keys).allSatisfy({ !$0.isEmpty && $0.rangeOfCharacter(from: unsafe) == nil })
-        else { throw Command.InputError.invalid }
-    }
-
-    func summary(changesOnly: Bool) -> String {
-        let matches = clients.values.filter { $0 == "match" }.count
-        var rows = ["数据 \(data) · 配置 \(config) · 配置匹配 \(matches)/\(clients.count) · 运行时未验证"]
-        for (name, state) in clients.sorted(by: { $0.key < $1.key }) where !changesOnly || state != "match" {
-            rows.append("\(name): \(state)")
-        }
-        rows += deletionOnly.map { "仅删除规则覆盖 · \($0)" }
-        return rows.joined(separator: "\n")
-    }
-}

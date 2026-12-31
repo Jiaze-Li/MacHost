@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/ResourcePage.swift Sources/ViewerInstall.swift .build/BatchScript.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := Sources/ResourcePage.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -32,16 +32,16 @@ sync:
 	$(MAKE) install
 
 # Keep the verifier in the signed binary. Never look up a script at runtime.
-.build/BatchScript.swift: Sources/spinlab.py Sources/resources.py Makefile
+.build/ResourceScript.swift: Sources/resources.py Makefile
 	mkdir -p .build
-	/usr/bin/python3 -I -B -c 'import pathlib; print("enum BatchScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/spinlab.py").read_text() + "\n\"\"\"# }")' > $@
-	/usr/bin/python3 -I -B -c 'import pathlib; print("enum ResourceScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/resources.py").read_text() + "\n\"\"\"# }")' >> $@
+	/usr/bin/python3 -I -B -c 'import pathlib; print("enum ResourceScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/resources.py").read_text() + "\n\"\"\"# }")' > $@
 
-test: .build/tests $(BIN) isolation .build/vm-guardian service
+test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
+	$(TIMEOUT) 60 /usr/bin/python3 -I -B Tests/test_archive_compare.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_retire.py
 	$(TIMEOUT) 30 .build/tests
@@ -89,8 +89,12 @@ pressure-kit:
 	$(MAKE) -B service
 	/bin/sh -n Tests/pressure.sh
 
-# Install only runtime files beside the private policy, outside the source tree.
-.PHONY: install-guard
-install-guard:
-	@test -f "$$HOME/dotfiles/data-guard/paths.json" || { echo "Missing private paths.json" >&2; exit 1; }
-	/usr/bin/install -S -m 755 data-guard/guard.py data-guard/swift-shim "$$HOME/dotfiles/data-guard/"
+# The archive lock is a separate tool: root runs a copy of it, never this checkout.
+.build/archive-lock: ArchiveLock/Lock.swift ArchiveLock/Compare.swift ArchiveLock/main.swift Makefile
+	mkdir -p .build
+	$(SWIFTC) ArchiveLock/Lock.swift ArchiveLock/Compare.swift ArchiveLock/main.swift -o $@
+
+# Asks for the administrator once, uses one temporary folder and installs nothing.
+.PHONY: test-lock
+test-lock: .build/archive-lock
+	sudo /usr/bin/python3 -I -B Tests/archive_lock_root.py
