@@ -31,6 +31,9 @@ open "$HOME/Applications/MacHost.app"
 ```
 
 ### 保持一个安装入口
+- 如果要在升级时保持本机签名身份，把登录钥匙串中专用代码签名证书的 40 位 SHA-1 指纹写入 `~/Library/Application Support/MacHost/viewer-signing.sha1`，只写指纹，不导出私钥。安装和同步都会使用这份配置。首次改用证书后可能需要在系统设置里重新授权一次。后续更新保持应用标识和证书一致，最终授权由 macOS 决定。
+- 未配置时新装仍用临时签名。已用证书签名的版本拒绝降级或更换证书。遇到签名错误先检查配置和钥匙串，不要删除原应用。可用 `MACHOST_TEST_SIGNER=<指纹> make test` 在临时目录验证迁移、更新和降级保护。
+
 
 - 日常更新先退出 MacHost，在干净的 main 分支执行 `make sync`。只快进到 origin/main，按依赖增量构建，通过本地测试后安装。不会自动定时拉取、重启窗口或升级 Guardian。
 - `make build` 只生成独立的 `.build/machost`，各工作树不再生成应用包。`make test` 在临时目录内验证安装和回滚，结束即清理。历史工作树里已有的 .app 不会被扫描或删除。
