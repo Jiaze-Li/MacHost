@@ -79,6 +79,10 @@ import SwiftUI
                            issues: ["~/.zprofile  →  ~/dotfiles", "~/.local/bin/demo  →  ~/dotfiles",
                                     "~/Library/LaunchAgents/demo.plist  →  ~/dotfiles",
                                     "~/Desktop/demo 下 2 项  →  ~/Downloads/scripts", "~/Downloads/a.py  →  ~/Downloads/scripts"], growth: [], free: nil, best: nil, unattributed: nil)
+    let partial = FileReport(time: 2, start: 1, count: 1, threshold: 10, skipped: 1,
+                             issues: [], growth: [], free: 145, best: 127, unattributed: nil)
+    expect(partial.spaceSummary?.contains("读取范围与起点不同") == true, "部分读取时不显示虚假空间差额")
+    expect(mixed.spaceSummary == nil, "兼容没有空间信息的旧统计")
     expect(mixed.locationHints.map { String($0.prefix(2)) } == ["配置", "命令", "启动", "整组", "源码"],
            "位置提示按来源区分，混合目录不直接建议整体迁走")
     let inventory = home.appending(path: "skills.json")

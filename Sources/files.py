@@ -233,7 +233,12 @@ def scan(state, inventory, reset):
         if baseline.exists():
             with gzip.open(baseline) as src:
                 base = json.load(src)
-        replace = reset or base is None or 'free' not in base or free > base['free']
+        # A larger visible tree after a permission grant isn't disk growth.
+        # A temporary loss of access must not displace a more complete baseline.
+        initialize = reset or base is None or 'free' not in base
+        same_scope = not initialize and inventory.skipped == set(base['skipped'])
+        replace = (initialize or (not same_scope and not inventory.skipped)
+                   or (same_scope and free > base['free']))
         if replace:
             previous = base
             base = dict(time=now, free=free, sizes=inventory.sizes,
@@ -243,9 +248,12 @@ def scan(state, inventory, reset):
             if previous is not None:
                 write(state / 'files-previous.gz', previous)
             write(baseline, base)
-        net = inventory.sizes[''] - base['sizes']['']
+        residual = None
+        if replace or same_scope:
+            net = inventory.sizes[''] - base['sizes']['']
+            residual = base['free'] - free - net
         write(state / 'files.json', dict(time=now, start=base['time'], growth=growth,
-              free=free, best=base['free'], unattributed=base['free'] - free - net,
+              free=free, best=base['free'], unattributed=residual,
               issues=inventory.grouped()[:100], skipped=len(inventory.skipped),
               threshold=inventory.policy['growth'], count=inventory.counts['']))
 
