@@ -64,6 +64,13 @@ func expect(_ ok: Bool, _ message: String) { if !ok { print("FAIL · " + message
                "写得最多的覆盖写不背锅，真正增长的一方与排名无关")
         expect(who(100, [S(written: 400)]) == nil && who(100, [database]) == nil, "只有写入量没有净增长时未知")
         expect(who(100, [grower], 50) == nil, "其他进程的写入足以解释时未知")
+        // Shares are fractions of the loss: 60 of 100 is enough, 59 is not.
+        expect(who(100, [S(written: 60, direct: 60, growing: true)], 40) == 0 &&
+               who(100, [S(written: 59, direct: 59, growing: true)]) == nil &&
+               who(100, [S(written: 60, direct: 60, growing: true)], 41) == nil, "六成和四成边界")
+        // Writers that were examined closely still count against the candidate unless proven harmless.
+        expect(who(100, [grower, S(written: 41)]) == nil && who(100, [grower, S(written: 40)]) == 0 &&
+               who(100, [grower, S(written: 30)], 11) == nil, "被细看的其他写入者照样计入")
         expect(who(200, [grower, grower]) == nil, "两个进程各占一半时未知")
         expect(who(1000, [grower]) == nil && who(0, [grower]) == nil, "只解释小部分或主机没有下降时未知")
         expect(who(100, [S(written: 10, direct: 100, growing: true)]) == nil, "别人写大了它打开的文件时未知")
