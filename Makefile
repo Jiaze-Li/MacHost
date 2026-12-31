@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := Sources/LocalFiles.swift .build/FileScript.swift Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift Sources/Runaway.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -42,6 +42,7 @@ test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaw
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
+	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_files.py
 	$(TIMEOUT) 20 /usr/bin/python3 -I -B Tests/test_resources.py
 	$(TIMEOUT) 240 /usr/bin/python3 -I -B Tests/test_traces.py
 	$(TIMEOUT) 30 .build/tests
@@ -107,3 +108,6 @@ pressure-kit:
 .PHONY: test-lock
 test-lock: .build/archive-lock
 	sudo /usr/bin/python3 -I -B Tests/archive_lock_root.py
+.build/FileScript.swift: Sources/files.py Makefile
+	mkdir -p .build
+	/usr/bin/python3 -I -B -c 'import pathlib; print("enum FileScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/files.py").read_text() + "\n\"\"\"# }")' > $@

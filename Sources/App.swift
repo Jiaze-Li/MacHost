@@ -66,13 +66,8 @@ enum Main {
                 if index < 2 { Thread.sleep(forTimeInterval: 15) }
             }
             exit(Command.clearance(samples) ? 0 : 75)
-        case "compare-space" where args.count == 1:
-            let now = Date()
-            let csv = Host.historyTail(bytes: 8192) ?? ""
-            let result = SpaceComparison(legacy: SpacePoint.recent(csv, now: now),
-                                         minutes: MinuteHistory.system.recent(at: now), now: now)
-            print(result.description)
-            if !result.complete { exit(75) }
+        case "file-scan" where args.count == 1 && getuid() != 0:
+            exit(FileScan.run(reset: false) ? 0 : 75)
         case "space-alerts" where args.count == 1 && getuid() != 0:
             do { try AlertAgent.check() }
             catch { NSLog("MacHost: 后台提醒失败 %@", String(describing: error)); exit(75) }
@@ -165,7 +160,7 @@ struct Dashboard: View {
             HStack {
                 DashboardPicker(model: files)
                 Spacer()
-                if files.section == .resources { Text("技能管理 · 只读预览").foregroundStyle(.secondary) } else if files.showingFiles {
+                if files.section == .local { Text("本机统计 · 每天 11:15").foregroundStyle(.secondary) } else if files.section == .resources { Text("技能管理 · 只读预览").foregroundStyle(.secondary) } else if files.showingFiles {
                     Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
                         .foregroundStyle(.secondary)
                 } else {
@@ -177,7 +172,7 @@ struct Dashboard: View {
                     }.keyboardShortcut("r").disabled(model.loading)
                 }
             }
-            if files.section == .resources { ResourcePage(model: resources) } else if files.showingFiles {
+            if files.section == .local { LocalFilesPage() } else if files.section == .resources { ResourcePage(model: resources) } else if files.showingFiles {
                 FileProtectionPage(model: files).task(id: phase) {
                     guard phase == .active else { return }
                     while !Task.isCancelled {

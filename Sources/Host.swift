@@ -171,36 +171,6 @@ extension Host {
             let status = now.timeIntervalSince(point.date) < 180 ? "每分钟记录" : "记录已过期"
             return "Guardian · " + point.date.formatted(date: .omitted, time: .standard) + " · " + status
         }
-        guard let csv = historyTail(bytes: 1024) else { return "历史采样 · 未接入或不可读" }
-        return "diskwatch · " + historyText(csv, now: now)
-    }
-
-    static func historyTail(bytes: UInt64) -> String? {
-        let file = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/diskwatch/diskwatch.csv")
-        guard let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
-              info.isRegularFile == true, info.isSymbolicLink == false,
-              let handle = try? FileHandle(forReadingFrom: file) else { return nil }
-        defer { try? handle.close() }
-        do {
-            let end = try handle.seekToEnd()
-            try handle.seek(toOffset: end > bytes ? end - bytes : 0)
-            let data = try handle.read(upToCount: Int(bytes)) ?? Data()
-            return String(decoding: data, as: UTF8.self)
-        } catch { return nil }
-    }
-
-    static func historyText(_ csv: String, now: Date) -> String {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        let row = csv.split(whereSeparator: \.isNewline).last?.split(separator: ",", omittingEmptySubsequences: false)
-        guard let row, row.count == 3, let sample = format.date(from: String(row[0])),
-              let gb = Double(row[1]), gb.isFinite, gb >= 0, sample <= now else {
-            return "历史采样 · 记录异常"
-        }
-        let age = now.timeIntervalSince(sample)
-        let state = age > 2700 ? "超过 45 分钟" : "45 分钟内有记录"
-        return "历史采样 · \(format.string(from: sample)) · \(state)"
+        return "历史采样 · 未接入或不可读"
     }
 }
