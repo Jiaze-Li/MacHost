@@ -139,26 +139,46 @@ struct Activity {
         let bytes: UInt64
     }
 
+    struct Key: Hashable { let pid: Int32, born: UInt64 }
+
     private var previous: [Int32: Counter] = [:]
-    mutating func update(_ counters: [Counter]) -> Counter? {
+    private var previousTime: UInt64?
+    mutating func update(_ counters: [Counter]) -> Counter? { advance(counters).leader }
+
+    // A process started since the last round counts in full. One that was unreadable then only sets a baseline.
+    mutating func advance(_ counters: [Counter], at time: UInt64 = mach_absolute_time())
+        -> (leader: Counter?, deltas: [Key: Int64]) {
         var latest: [Int32: Counter] = [:]
         var leader: Counter?
+        var deltas: [Key: Int64] = [:]
         for counter in counters {
             latest[counter.pid] = counter
-            guard let old = previous[counter.pid], old.born == counter.born,
-                  counter.bytes > old.bytes else { continue }
+            let key = Key(pid: counter.pid, born: counter.born)
+            guard let old = previous[counter.pid], old.born == counter.born else {
+                if let previousTime, counter.born >= previousTime {
+                    deltas[key] = Int64(clamping: counter.bytes)
+                }
+                continue
+            }
+            guard counter.bytes > old.bytes else { continue }
             let delta = counter.bytes - old.bytes
+            deltas[key] = Int64(clamping: delta)
             if delta > leader?.bytes ?? 0 {
                 leader = Counter(pid: counter.pid, born: counter.born, bytes: delta)
             }
         }
         previous = latest
-        return leader
+        previousTime = time
+        return (leader, deltas)
     }
 }
 
 extension Activity {
-    private func readCounter(_ pid: Int32) -> Counter? {
+    static func everyProcess(_ ids: inout [Int32]) -> Int32 {
+        proc_listallpids(&ids, Int32(ids.count * MemoryLayout<Int32>.stride))
+    }
+
+    private static func readCounter(_ pid: Int32) -> Counter? {
         var info = rusage_info_v4()
         let ok = withUnsafeMutablePointer(to: &info) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
@@ -169,25 +189,37 @@ extension Activity {
         return Counter(pid: pid, born: info.ri_proc_start_abstime, bytes: info.ri_logical_writes)
     }
 
-    mutating func sample(list: (inout [Int32]) -> Int32 = { ids in
-        proc_listallpids(&ids, Int32(ids.count * MemoryLayout<Int32>.stride))
-    }) -> String {
+    // Incomplete when the list or the 40 ms budget cut processes off.
+    func counters(_ list: (inout [Int32]) -> Int32) -> ([Counter], complete: Bool) {
         let deadline = ProcessInfo.processInfo.systemUptime + 0.04
         var pids = [Int32](repeating: 0, count: 2048)
         let n = list(&pids)
         var counters: [Counter] = []
         for pid in pids.prefix(max(0, Int(n))) where pid > 0 {
-            if ProcessInfo.processInfo.systemUptime >= deadline { break }
-            if let counter = readCounter(pid) { counters.append(counter) }
+            if ProcessInfo.processInfo.systemUptime >= deadline { return (counters, false) }
+            if let counter = Self.readCounter(pid) { counters.append(counter) }
         }
-        guard let top = update(counters) else { return "writer=unknown" }
+        return (counters, n > 0 && Int(n) < pids.count)
+    }
+
+    mutating func sample(list: (inout [Int32]) -> Int32 = Activity.everyProcess) -> String {
+        Self.describe(update(counters(list).0))
+    }
+
+    static func name(_ pid: Int32) -> String {
         var label = [CChar](repeating: 0, count: 128)
-        guard proc_name(top.pid, &label, UInt32(label.count)) > 0,
-              readCounter(top.pid)?.born == top.born else { return "writer=unknown" }
+        guard proc_name(pid, &label, UInt32(label.count)) > 0 else { return "unknown" }
         let safe = label.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }.map {
             (33...126).contains($0) && $0 != 61 ? $0 : 95
         }
-        return "writer=\(top.pid) name=\(String(decoding: safe, as: UTF8.self)) born=\(top.born) logicalDelta=\(top.bytes)"
+        return String(decoding: safe, as: UTF8.self)
+    }
+
+    static func describe(_ top: Counter?) -> String {
+        guard let top else { return "writer=unknown" }
+        let label = name(top.pid)
+        guard label != "unknown", readCounter(top.pid)?.born == top.born else { return "writer=unknown" }
+        return "writer=\(top.pid) name=\(label) born=\(top.born) logicalDelta=\(top.bytes)"
     }
 }
 
@@ -200,12 +232,32 @@ final class WriterProbe: @unchecked Sendable {
     private var reset = true
 
     init(collect: @escaping () -> String) { self.collect = { _ in collect() } }
-    init() {
-        var activity = Activity()
+
+    // Permission lasts three seconds and is renewed by every reading that still demands a stop.
+    private var armedAt = -Double.infinity
+    private var notes: [String] = []
+
+    init(tools: Investigator.Tools = .init()) {
+        var investigator = Investigator(tools: tools)
+        weak var owner: WriterProbe?
         collect = { fresh in
-            if fresh { activity = Activity() }
-            return activity.sample()
+            if fresh { investigator = Investigator(tools: tools) }
+            return investigator.round(armed: { owner?.armed ?? false }, note: { owner?.add($0) })
         }
+        owner = self
+    }
+
+    private var armed: Bool {
+        lock.withLock { ProcessInfo.processInfo.systemUptime - armedAt <= 3 }
+    }
+    private func add(_ note: String) {
+        lock.withLock { if notes.count < 32 { notes.append(note) } }
+    }
+    func takeNotes() -> [String] {
+        lock.withLock { defer { notes = [] }; return notes }
+    }
+    func arm(_ allowed: Bool) {
+        lock.withLock { armedAt = allowed ? ProcessInfo.processInfo.systemUptime : -.infinity }
     }
 
     @discardableResult

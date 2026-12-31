@@ -1,6 +1,6 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
 VIEW := Sources/ResourcePage.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
-CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
+CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift Sources/Runaway.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
 SWIFTC := $(TIMEOUT) -k 5 90 /usr/bin/swiftc -target arm64-apple-macosx15.0 -j 2 -module-cache-path .build/modules
@@ -36,7 +36,7 @@ sync:
 	mkdir -p .build
 	/usr/bin/python3 -I -B -c 'import pathlib; print("enum ResourceScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/resources.py").read_text() + "\n\"\"\"# }")' > $@
 
-test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian service
+test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
@@ -63,6 +63,14 @@ isolation: .build/isolation
 	mkdir -p .build
 	$(SWIFTC) -parse-as-library $(CORE) Tests/VMGuardian.swift -o $@
 
+# Attribution tests on this machine only record what would be signalled.
+.PHONY: runaway
+runaway: .build/runaway
+	$(TIMEOUT) -k 2 40 .build/runaway test
+.build/runaway: $(CORE) Tests/Writers.swift Makefile
+	mkdir -p .build
+	$(SWIFTC) -parse-as-library $(CORE) Tests/Writers.swift -o $@
+
 .PHONY: vm-kit
 vm-kit:
 	$(MAKE) -B build .build/isolation .build/vm-guardian
@@ -85,8 +93,9 @@ service: .build/guardian build .build/isolation
 
 .PHONY: pressure-kit
 pressure-kit:
-	$(MAKE) -B service
+	$(MAKE) -B service .build/runaway
 	/bin/sh -n Tests/pressure.sh
+	/bin/sh -n Tests/runaway.sh
 
 # The archive lock is a separate tool: root runs a copy of it, never this checkout.
 .build/archive-lock: ArchiveLock/Lock.swift ArchiveLock/main.swift Makefile

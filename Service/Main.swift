@@ -13,7 +13,7 @@ import Foundation
               info.st_uid == 0, info.st_mode & 0o022 == 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else { exit(77) }
         defer { close(fd) }
         var latest: Reading?
-        var monitor = Guardian(control: base) {
+        var monitor = Guardian(control: base, tools: .init(signal: ProcessIdentity.deliver)) {
             // Fixed command. No policy overrides, shell, project hooks or user-supplied arguments.
             return SystemTool.run(["/sbin/shutdown", "-h", "now"], timeout: 5, statusOnly: true) {
                 // Never put file I/O in front of the shutdown command.

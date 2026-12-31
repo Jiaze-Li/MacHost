@@ -34,7 +34,7 @@ make test
 /usr/bin/python3 -I -B Runner/control.py --rolling status
 ```
 
-提交回执与最终结果的 request 和 release 必须逐项相等，且状态为 passed。release 绑定 Guardian 和固定启动配置，区别于登记摘要。失败、超时、编号不符、只有预检结果或旧记录都不得用于部署。工作区验收脚本或启动配置与登记不符时，提交命令直接拒绝。
+提交回执与最终结果的 request 和 release 必须逐项相等，且状态为 passed。release 绑定 Guardian 和固定启动配置，区别于登记摘要。失败、超时、编号不符、只有预检结果或旧记录都不得用于部署。工作区验收脚本或启动配置与登记不符时，提交命令直接拒绝。登记的任务只跑压力验收，不含定向终止。后者见[第二阶段](stage2.md#归因与定向终止)。
 
 ## 固定版本首次登记
 
