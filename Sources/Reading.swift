@@ -233,7 +233,9 @@ final class WriterProbe: @unchecked Sendable {
 
     init(collect: @escaping () -> String) { self.collect = { _ in collect() } }
 
-    // Permission lasts three seconds and is renewed by every reading that still demands a stop.
+    // Renewed by every reading that still demands a stop. Lasts longer than one reading can take:
+    // diskutil may stall for six seconds exactly when the disk is busiest.
+    static let permission = 10.0
     private var armedAt = -Double.infinity
     private var notes: [String] = []
 
@@ -248,7 +250,7 @@ final class WriterProbe: @unchecked Sendable {
     }
 
     var armed: Bool {
-        lock.withLock { ProcessInfo.processInfo.systemUptime - armedAt <= 3 }
+        lock.withLock { ProcessInfo.processInfo.systemUptime - armedAt <= Self.permission }
     }
     private func add(_ note: String) {
         lock.withLock { if notes.count < 32 { notes.append(note) } }

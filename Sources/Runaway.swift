@@ -224,7 +224,7 @@ final class Investigator {
     private var verdict: Verdict?
     private var streak = 0
     private var lastRound: Double?
-    private var aftermath: Aftermath?
+    private var aftermath: [Aftermath] = []
 
     init(tools: Tools = Tools(), volume: String = "/System/Volumes/Data") {
         self.tools = tools
@@ -347,24 +347,30 @@ final class Investigator {
         let start = tools.clock()
         while id.running && tools.clock() - start < grace { usleep(50_000) }
         if id.running {
-            guard armed() else { note("stop=waiting pid=\(id.pid)"); return }
+            // The permission may predate this moment, so look at the disk itself once more.
+            guard armed(), let current = tools.free(), current < free else {
+                note("stop=waiting pid=\(id.pid)")
+                return
+            }
             note(tools.signal(id, SIGKILL) ? "stop=kill pid=\(id.pid)" : "stop=refused pid=\(id.pid)")
             let sent = tools.clock()
             while id.running && tools.clock() - sent < 1 { usleep(50_000) }
         }
         note("stop=\(id.running ? "alive" : "exited") pid=\(id.pid)")
         if !id.running {
-            aftermath = Aftermath(pid: id.pid, at: tools.clock(), free: tools.free() ?? free, children: children)
+            aftermath.append(Aftermath(pid: id.pid, at: tools.clock(), free: tools.free() ?? free, children: children))
         }
     }
 
     // Exit alone is not success. Report whether the host stopped losing space.
     private func review(now: Double, free: Int64, note: (String) -> Void) {
-        guard let done = aftermath, now - done.at >= 10 else { return }
-        aftermath = nil
-        let left = done.children.filter { kill($0, 0) == 0 || errno == EPERM }.count
-        let lost = done.free - free
-        let falling = Double(lost) * Self.longest >= Double(tools.step) * (now - done.at)
-        note("stop=review pid=\(done.pid) freeDelta=\(-lost) seconds=\(Int(now - done.at)) falling=\(falling) children=\(left)")
+        let due = aftermath.filter { now - $0.at >= 10 }
+        aftermath.removeAll { now - $0.at >= 10 }
+        for done in due {
+            let left = done.children.filter { kill($0, 0) == 0 || errno == EPERM }.count
+            let lost = done.free - free
+            let falling = Double(lost) * Self.longest >= Double(tools.step) * (now - done.at)
+            note("stop=review pid=\(done.pid) freeDelta=\(-lost) seconds=\(Int(now - done.at)) falling=\(falling) children=\(left)")
+        }
     }
 }
