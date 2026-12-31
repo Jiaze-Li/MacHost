@@ -5,7 +5,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 unset PERL5LIB PERL5OPT DYLD_LIBRARY_PATH DYLD_INSERT_LIBRARIES
 case "${1:-}" in
-    install|update|resume|recover) test "$#" = 2 || exit 64 ;;
+    install|update|resume|recover|uninstall) test "$#" = 2 || exit 64 ;;
     pause|check) test "$#" = 1 || exit 64 ;;
     *) exit 64 ;;
 esac
@@ -32,13 +32,19 @@ case "$1" in
         echo "guardian + plist SHA256 $hash"
         if test "$1" = check; then exec .build/machost clearance; fi
         if test "$1" = install; then
-            test ! -e "$db" && test ! -L "$db" && test ! -e "$job" && test ! -L "$job" || exit 73
+            for file in "$job" "$db/guardian" "$db/job.plist" "$db/guardian.old" "$db/guardian.next" "$db/incident"; do
+                test ! -e "$file" && test ! -L "$file" || exit 73
+            done
+            test ! -L "$db" || exit 73
+            if test -e "$db"; then
+                test -d "$db" && test "$(stat -f %u "$db")" = 0 && test "$(stat -f %Lp "$db")" = 755 || exit 77
+            fi
         else
             test -d "$db" && test ! -L "$db" && test "$(stat -f %u "$db")" = 0 || exit 77
             /usr/bin/cmp -s "Service/$label.plist" "$job" || { echo 'The job file differs. update replaces only the program.' >&2; exit 78; }
         fi
         ;;
-    pause|recover|resume)
+    pause|recover|resume|uninstall)
         test -d "$db" && test ! -L "$db" && test "$(stat -f %u "$db")" = 0 || exit 77
         hash=$(digest "$db/guardian" "$job")
         ;;
@@ -82,6 +88,14 @@ elif test "$1" != install; then
     if /bin/launchctl print "system/$label" >/dev/null 2>&1; then echo 'Pause first.' >&2; exit 75; fi
 fi
 test ! -e "$HOME/.machost-busy" || { echo 'Unverified work remains.' >&2; exit 75; }
+if test "$1" = uninstall; then
+    test "$job" -ef "$db/job.plist" && test ! -L "$db/job.plist" || exit 78
+    for file in "$db/incident" "$db/guardian.old" "$db/guardian.next"; do
+        test ! -e "$file" && test ! -L "$file" || exit 75
+    done
+    sudo /bin/rm "$job" "$db/job.plist" "$db/guardian"
+    exit 0
+fi
 if test "$1" = update; then
     # With only guardian.next left, the installed program was never touched and undo just removes that file.
     if test -e "$db/guardian.old" || test -e "$db/guardian.next"; then echo 'Clearing an interrupted update.'; undo; fi
@@ -111,7 +125,7 @@ fi
 .build/machost clearance
 case "$1" in
     install)
-        sudo /bin/mkdir -m 755 "$db"
+        test -d "$db" || sudo /bin/mkdir -m 755 "$db"
         sudo /usr/bin/install -o root -g wheel -m 755 .build/guardian "$db/guardian"
         sudo /usr/bin/install -o root -g wheel -m 644 "Service/$label.plist" "$db/job.plist"
         test "$(digest "$db/guardian" "$db/job.plist")" = "$2" || exit 78

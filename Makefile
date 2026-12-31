@@ -40,7 +40,7 @@ sync:
 	mkdir -p .build
 	/usr/bin/python3 -I -B Sources/embed_operations.py > $@
 
-test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
+test: test-guards .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) -k 2 60 /bin/sh Tests/update.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
@@ -120,3 +120,15 @@ test-lock: .build/archive-lock
 .build/FileScript.swift: Sources/files.py Makefile
 	mkdir -p .build
 	/usr/bin/python3 -I -B -c 'import pathlib; print("enum FileScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/files.py").read_text() + "\n\"\"\"# }")' > $@
+
+.build/DesktopGuard: Guards/DesktopGuard.swift Makefile
+	mkdir -p .build
+	$(SWIFTC) $< -o $@
+
+.PHONY: test-guards
+test-guards: .build/DesktopGuard .build/session
+	$(TIMEOUT) 75 /usr/bin/python3 -IB -m unittest discover -s Tests -p guards.py
+
+.build/session: Tests/headless.c
+	mkdir -p .build
+	$(TIMEOUT) 30 /usr/bin/clang -framework CoreGraphics $< -o $@
