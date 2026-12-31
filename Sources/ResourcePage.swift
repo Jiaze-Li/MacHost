@@ -28,14 +28,15 @@ enum SkillCatalog {
 
 struct ResourceReport: Decodable {
     struct Skill: Decodable {
-        let name, target, source, status, proposal: String
+        let name, target, source, status, duplicate: String
         let entries, disabled: [String]
-        let conflict: Bool
+        let collision: Bool
     }
     struct Entry: Decodable { let path: String; let lock_hint: String? }
     let skills: [Skill]
     let records: [String: Entry]
-    let definitions: Int
+    let definitions, copies: Int
+    let collisions: [String]?
     let enabled: Int?
     let alerts, watch: [String]
     let added, removed, changed: [String]?
@@ -45,7 +46,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
 
 @MainActor final class ResourceModel: ObservableObject {
     enum Filter: String, CaseIterable {
-        case all = "全部", issues = "冲突或断链", keep = "拟保留", review = "退役预览", disabled = "已停用"
+        case all = "全部", issues = "冲突或断链", duplicates = "独立副本", shared = "共享引用", disabled = "已停用"
     }
     @Published var query = ""
     @Published var filter = Filter.all
@@ -65,9 +66,9 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     var rows: [ResourceReport.Skill] {
         (report?.skills ?? []).filter { row in
             switch filter {
-            case .issues: if !row.conflict && row.status != "dangling" { return false }
-            case .keep: if row.proposal != "keep" { return false }
-            case .review: if row.proposal == "keep" { return false }
+            case .issues: if !row.collision && row.duplicate != "variant" && row.status != "dangling" { return false }
+            case .duplicates: if row.duplicate != "copy" { return false }
+            case .shared: if row.entries.count < 2 { return false }
             case .disabled: if row.status != "disabled" { return false }
             case .all: break
             }
@@ -189,12 +190,12 @@ struct ResourcePage: View {
             if !model.warning.isEmpty { Text(model.warning).foregroundStyle(.orange) }
             if let report = model.report {
                 HStack {
-                    Text("入口文件 \(report.definitions)   ·   断链 \(report.skills.filter { $0.status == "dangling" }.count)")
+                    Text("入口文件 \(report.definitions)   ·   独立副本 \(report.copies) 组   ·   断链 \(report.skills.filter { $0.status == "dangling" }.count)")
                     Spacer()
-                    Text("Codex 启用 " + (report.enabled.map(String.init) ?? "未核对") + "   ·   全局上限 18")
-                        .foregroundStyle((report.enabled ?? 0) > 18 ? Color.red : Color.primary)
+                    Text("Codex 启用 " + (report.enabled.map(String.init) ?? "未核对") + "   ·   重复启用 " + (report.collisions.map { String($0.count) } ?? "未核对"))
+                        .foregroundStyle(report.collisions?.isEmpty == false ? Color.red : Color.primary)
                 }.monospacedDigit()
-                Text("跨客户端启用总数仍待核实。按名称预览，插件可能包含多项技能，未执行停用或删除。")
+                Text("共享引用只维护一份。独立副本按目录内容比对，重复启用仅核对 Codex 当前用户。")
                     .foregroundStyle(.secondary)
                 HStack {
                     Picker("筛选", selection: $model.filter) {
@@ -221,11 +222,12 @@ struct ResourcePage: View {
                             } label: {
                                 HStack {
                                     Text(row.name).fontWeight(.medium)
-                                    if row.conflict { Text("同名异版").foregroundStyle(.orange) }
+                                    if row.duplicate == "variant" { Text("同名异版").foregroundStyle(.orange) }
                                     Text(row.entries.first?.components(separatedBy: "/").first ?? row.source).foregroundStyle(.secondary)
                                     if row.entries.count > 1 { Text("共享 ×\(row.entries.count)") }
                                     Spacer()
-                                    Text(row.proposal == "keep" ? "拟保留" : "待评估").foregroundStyle(.secondary)
+                                    if row.duplicate == "copy" { Text("独立副本").foregroundStyle(.orange) }
+                                    if row.collision { Text("重复启用").foregroundStyle(.red) }
                                     Text(["active":"Codex 启用","unknown":"未核实","disabled":"已停用","dangling":"断链","unmapped":"未登记启用"][row.status] ?? "未核实")
                                 }.padding(.vertical, 4)
                             }

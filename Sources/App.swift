@@ -6,6 +6,12 @@ enum Main {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "skill-links" where getuid() != 0 && (args.count == 1 || (args.count == 2 && args[1].hasPrefix("/"))):
+            guard let reply = SystemTool.run(["/usr/bin/python3", "-I", "-B", "-c", ResourceScript.code,
+                                              args.dropFirst().first ?? SkillCatalog.policyPath,
+                                              "--apply-links"], timeout: 16) else { exit(2) }
+            FileHandle.standardOutput.write(reply.data)
+            exit(reply.status)
         case "skill-catalog" where args.count == 1 || (args.count == 2 && args[1].hasPrefix("/")):
             guard let reply = SkillCatalog.load(policy: args.dropFirst().first) else { exit(2) }
             FileHandle.standardOutput.write(reply.data)

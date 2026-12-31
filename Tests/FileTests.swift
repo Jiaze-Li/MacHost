@@ -81,11 +81,11 @@ import SwiftUI
     }
     expect(resources.report != nil, "配置恢复后从父目录事件重新加载")
     expect(resources.rows.count == 1 && resources.report?.enabled == nil, "预览不推断启用数")
-    resources.filter = .keep
-    expect(resources.rows.isEmpty, "没有保留候选")
-    resources.filter = .review
+    resources.filter = .duplicates
+    expect(resources.rows.isEmpty, "单个入口无独立副本")
+    resources.filter = .all
     resources.query = "CLIENT"
-    expect(resources.rows.first?.name == "sample", "按入口搜索退役预览")
+    expect(resources.rows.first?.name == "sample", "按入口搜索正本")
     try fm.createSymbolicLink(at: skillRoot.appending(path: "broken"), withDestinationURL: home.appending(path: "gone"))
     for _ in 0..<50 {
         if resources.rows.count == 2 { break }

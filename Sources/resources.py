@@ -1,5 +1,6 @@
-"""Read-only, bounded inventory of configured skill entries and tool components."""
+"""Bounded inventory and explicit missing-link repair of configured skill entries and tool components."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -55,6 +56,7 @@ class Audit:
         self.before = previous or {}
         self.directories = {}
         self.files = {}
+        self.assets = {}
         self.reads = self.listings = 0
         self.policy = policy
         self.records = {}
@@ -72,7 +74,7 @@ class Audit:
                 isinstance(s, str) and s for s in self.retired):
             raise ValueError('invalid retired names')
 
-    def children(self, path):
+    def children(self, path, hidden=False):
         key = str(path)
         current = stamp(path)
         cached = self.before.get('directories', {}).get(key, {})
@@ -91,9 +93,40 @@ class Audit:
             raise ValueError('directory budget exhausted')
         self.directories[key] = dict(stamp=current, names=names)
         for name in names:
-            if not name or '/' in name or name.startswith('.'):
+            if not name or '/' in name or name in ('.', '..') or (not hidden and name.startswith('.')):
                 continue
             yield path / name
+
+    def tree(self, folder, depth=0):
+        # Compare attachments only when two distinct definitions have equal bodies.
+        if depth > 32:
+            raise ValueError('attachment nesting exceeded')
+        items = []
+        for path in sorted(self.children(folder, hidden=True)):
+            if depth == 0 and path.name == 'SKILL.md':
+                continue
+            if path.is_symlink():
+                value = ('link', os.readlink(path))
+            elif path.is_dir():
+                value = ('dir', self.tree(path, depth + 1))
+            else:
+                key = str(path)
+                current = stamp(path)
+                old = self.before.get('assets', {}).get(key, {})
+                if old.get('stamp') == current:
+                    sha = old['sha']
+                else:
+                    sha = digest(read_file(path, self.bytes_left))
+                    self.reads += 1
+                    if current != stamp(path):
+                        raise ValueError('attachment changed during comparison')
+                self.bytes_left -= current[2]
+                if self.bytes_left < 0:
+                    raise ValueError('file budget exhausted')
+                self.assets[key] = dict(stamp=current, sha=sha)
+                value = ('file', sha)
+            items.append((path.name, value))
+        return digest(json.dumps(items).encode())
 
     def record(self, key, path, skill=False):
         if key in self.records:
@@ -185,11 +218,48 @@ class Audit:
             else:
                 self.skills(key, path)
 
-    def run(self):
+    def links(self, apply):
+        pending, seen = {}, set()
+        for spec, clients in self.policy.get('links', {}).items():
+            source, name = spec.split('/')
+            if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', name) or not isinstance(clients, list):
+                raise ValueError('invalid link declaration')
+            target = self.sources[source] / name
+            if target.is_symlink() or not (target / 'SKILL.md').is_file():
+                raise ValueError('invalid skill source ' + spec)
+            for client in clients:
+                root = absolute(self.policy['roots'][client])
+                key = client + '/' + name
+                if (key in seen or key in self.policy.get('absent', []) or
+                        root != root.resolve(strict=True) or not root.is_dir()):
+                    raise ValueError('unsafe or repeated destination ' + key)
+                seen.add(key)
+                dest = root / name
+                if dest.is_symlink() and dest.resolve() == target:
+                    continue
+                if dest.exists() or dest.is_symlink():
+                    if apply:
+                        raise ValueError('refusing to replace ' + key)
+                    self.alerts.add('wrong link ' + key)
+                else:
+                    self.alerts.add('missing link ' + key)
+                    pending[key] = (dest, target)
+        if apply:
+            for dest, target in pending.values():
+                dest.symlink_to(target, target_is_directory=True)
+        return sorted(pending)
+
+    def run(self, apply=False):
         unknown = set(self.policy) - {'roots', 'retired', 'tools', 'containers',
-                                      'plugins', 'synced', 'lock', 'sources', 'packages', 'clients', 'keep'}
+                                      'plugins', 'synced', 'lock', 'sources', 'packages', 'clients', 'keep', 'links', 'absent'}
         if unknown:
             raise ValueError('unknown policy keys ' + str(sorted(unknown)))
+        absent = self.policy.get('absent', [])
+        if not isinstance(absent, list) or any(not isinstance(k, str) or '/' not in k for k in absent):
+            raise ValueError('expected retired entry keys')
+        if apply:
+            return dict(created=self.links(True), errors=[])
+        self.links(False)
         containers = self.policy.get('containers', [])
         if not isinstance(containers, list) or not all(isinstance(s, str) for s in containers):
             raise ValueError('expected container list')
@@ -224,6 +294,9 @@ class Audit:
                     self.record('tool:' + key, path)
                 except (OSError, ValueError, RuntimeError) as exc:
                     self.errors.append(f'{key}: {exc}')
+        for key in absent:
+            if key in self.records:
+                self.alerts.add('retired entry ' + key)
         for name, hashes in self.names.items():
             if len(hashes) > 1:
                 self.alerts.add('conflict ' + name)
@@ -293,7 +366,7 @@ def disabled(client, key, name, settings, policy):
     raise ValueError('unknown client')
 
 
-def catalog(result, policy, evidence=None):
+def catalog(result, policy, audit, evidence=None):
     settings = {}
     inactive = set()
     clients = policy.get('clients', {})
@@ -322,31 +395,51 @@ def catalog(result, policy, evidence=None):
             inactive.add(key)
         if item['kind'] == 'dangling':
             row['status'] = 'dangling'
+    definitions = {path: result['records'][row['entries'][0]] for path, row in grouped.items()
+                   if row['status'] != 'dangling'}
+    names = Counter(row['name'] for path, row in grouped.items() if path in definitions)
+    bodies = Counter(item['sha256'] for item in definitions.values())
+    trees = {}
+    for path, item in definitions.items():
+        if bodies[item['sha256']] > 1:
+            trees[path] = (item['sha256'], audit.tree(Path(path).parent))
+    counts = Counter(trees.values())
+    result['copies'] = sum(n > 1 for n in counts.values())
+    for path, row in grouped.items():
+        row['duplicate'] = ('copy' if path in trees and counts[trees[path]] > 1 else
+                            'variant' if path in definitions and names[row['name']] > 1 else 'none')
     enabled = set()
+    collisions = set()
+    affected = set()
     if evidence is not None:
         if not evidence['data']:
             raise ValueError('empty client response')
         for scope in evidence['data']:
             if scope['errors']:
                 result['errors'].append('Codex incomplete')
+            bindings = {}
             for item in scope['skills']:
                 if item['enabled'] is not True:
                     continue
                 path = str(absolute(item['path']).resolve())
                 enabled.add((path, item['name']))
+                bindings.setdefault(item['name'], set()).add(path)
                 if path in grouped:
                     grouped[path].update(status='active', name=item['name'])
                 else:
                     grouped[path] = dict(target=path, entries=[], name=item['name'],
                                          source='Codex', status='unmapped')
-    keep = policy.get('keep', [])
-    if not isinstance(keep, list) or not all(isinstance(x, str) for x in keep):
-        raise ValueError('expected a list of candidate names')
+            for name, paths in bindings.items():
+                if len(paths) > 1:
+                    collisions.add(name)
+                    affected.update(paths)
+    result['collisions'] = sorted(collisions) if evidence is not None else None
     for row in grouped.values():
         row['disabled'] = sorted(inactive.intersection(row['entries']))
         if row['status'] == 'unknown' and set(row['entries']) <= inactive:
             row['status'] = 'disabled'
-        row['proposal'] = 'keep' if row['name'] in keep else 'review'
+        row.setdefault('duplicate', 'none')
+        row['collision'] = row['target'] in affected
         row['conflict'] = 'conflict ' + row['name'] in result['alerts']
     result.update(enabled=len(enabled) if evidence is not None else None)
     skills = list(grouped.values())
@@ -360,6 +453,7 @@ def main():
     parser.add_argument('previous', type=Path, nargs='?')
     parser.add_argument('--catalog', action='store_true')
     native = parser.add_mutually_exclusive_group()
+    native.add_argument('--apply-links', action='store_true')
     native.add_argument('--codex-list', type=Path)
     native.add_argument('--codex', action='store_true')
     args = parser.parse_intermixed_args()
@@ -375,7 +469,9 @@ def main():
             if before.get('policy') != identity or before['errors']:
                 raise ValueError('baseline incomplete or policy changed')
         audit = Audit(policy, before if args.catalog else None)
-        result = audit.run()
+        if args.apply_links and (args.catalog or args.previous):
+            raise ValueError('use link repair separately')
+        result = audit.run(args.apply_links)
         result['policy'] = identity
         if before is not None:
             old, new = before['records'], result['records']
@@ -391,7 +487,8 @@ def main():
                 evidence = json.loads(read_file(args.codex_list, 8 * 1024 * 1024))
             elif args.codex:
                 evidence = codex_list()
-            catalog(result, policy, evidence)
+            catalog(result, policy, audit, evidence)
+            result.update(assets=audit.assets, reads=audit.reads, listings=audit.listings)
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError, KeyError) as exc:
         result = dict(errors=[str(exc)])
     print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))

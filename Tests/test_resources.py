@@ -17,11 +17,13 @@ class Inventory(unittest.TestCase):
         self.policy = dict(roots={'shared': str(self.entries)}, retired=['former'],
                            tools={'former': {'runtime': str(self.root / 'old')}})
 
-    def scan(self, previous=None, code=0, catalog=False):
+    def scan(self, previous=None, code=0, catalog=False, apply=False):
         path = self.root / 'policy.json'
         path.write_text(json.dumps(self.policy))
         args = [sys.executable, '-I', '-B', str(Path(__file__).resolve().parents[1] /
                 'Sources/resources.py'), str(path)]
+        if apply:
+            args.append('--apply-links')
         if catalog:
             args.append('--catalog')
         if isinstance(catalog, Path):
@@ -51,6 +53,51 @@ class Inventory(unittest.TestCase):
         self.assertTrue(all(s['status'] == 'unknown' for s in report['skills']))
         self.assertFalse(report['complete'])
 
+    def test_same_body_is_not_enough_to_identify_a_copy(self):
+        self.policy['retired'] = []
+        a = self.install('one', '---\nname: demo\n---\ncontent')
+        b = self.install('two', '---\nname: demo\n---\ncontent')
+        (self.entries / 'alias').symlink_to(a)
+        for d in (a,b):
+            (d / 'helper').write_text('original')
+        first = self.scan(catalog=True)
+        self.assertEqual(first['copies'], 1)
+        self.assertEqual(first['skills'][0]['duplicate'], 'copy')
+        warm = self.scan(first, catalog=True)
+        self.assertEqual(warm['reads'], 0)
+        (b / 'helper').write_text('different')
+        last = self.scan(warm, catalog=True)
+        self.assertEqual(last['copies'], 0)
+        self.assertEqual(last['skills'][0]['duplicate'], 'variant')
+        self.assertEqual(last['skills'], self.scan(catalog=True)['skills'])
+
+    def test_links_preview_repair_and_refuse_overwrite(self):
+        source = self.root / 'repo' / 'sample'
+        source.mkdir(parents=True)
+        (source / 'SKILL.md').write_text('original')
+        self.policy.update(sources={'mine':str(source.parent)}, links={'mine/sample':['shared']})
+        link = self.entries / 'sample'
+        self.assertIn('missing link shared/sample', self.scan(catalog=True)['alerts'])
+        self.assertFalse(link.is_symlink())
+        self.assertEqual(self.scan(apply=True)['created'], ['shared/sample'])
+        self.assertTrue(link.is_symlink() and link.samefile(source))
+        self.assertEqual(self.scan(apply=True)['created'], [])
+        link.unlink()
+        self.install('sample','private')
+        self.assertIn('wrong link shared/sample', self.scan(catalog=True)['alerts'])
+        self.scan(apply=True, code=2)
+        self.assertEqual((link / 'SKILL.md').read_text(), 'private')
+        self.policy['links'] = {'mine/../escape':['shared']}
+        self.scan(apply=True, code=2)
+
+    def test_reappearance_is_scoped_to_an_entry_not_a_shared_name(self):
+        self.policy.update(retired=[], tools={}, absent=['shared/example'])
+        self.install('retained', '---\nname: example\n---\nnew')
+        baseline = self.scan(catalog=True)
+        self.assertEqual(baseline['alerts'], [])
+        self.install('example', 'old')
+        self.assertIn('retired entry shared/example', self.scan(baseline, catalog=True)['alerts'])
+
     def test_warm_scan_and_restart_read_only_changed_definitions(self):
         self.policy['retired'] = []
         one = self.install('first', 'one') / 'SKILL.md'
@@ -79,6 +126,19 @@ class Inventory(unittest.TestCase):
         self.assertFalse(report['complete'])
         self.assertEqual(sorted(s['status'] for s in report['skills']), ['active','unmapped'])
 
+    def test_client_collision_is_scoped_and_includes_unmapped(self):
+        path = self.install('sample', 'body') / 'SKILL.md'
+        proof = self.root / 'client'
+        one = dict(name='sample', enabled=True, path=str(path))
+        two = dict(one, path=str(self.root / 'system'))
+        proof.write_text(json.dumps(dict(data=[dict(skills=[one, one, two], errors=[])])))
+        report = self.scan(catalog=proof)
+        self.assertEqual(report['collisions'], ['sample'])
+        self.assertTrue(all(row['collision'] for row in report['skills']))
+        proof.write_text(json.dumps(dict(data=[dict(skills=[one], errors=[]), dict(skills=[two], errors=[])])))
+        self.assertEqual(self.scan(catalog=proof)['collisions'], [])
+        self.assertIsNone(self.scan(catalog=True)['collisions'])
+
     def test_plugin_switch_does_not_disable_personal_alias(self):
         source = self.install('example', 'body')
         (self.entries / 'alias').symlink_to(source)
@@ -100,7 +160,7 @@ class Inventory(unittest.TestCase):
                            keep=['necessary'])
         report = self.scan(catalog=True)
         self.assertEqual(report['skills'][0]['status'], 'disabled')
-        self.assertEqual(report['skills'][0]['proposal'], 'review')
+        self.assertNotIn('proposal', report['skills'][0])
         settings.write_text('{"plugins":{}}')
         self.assertEqual(self.scan(report, catalog=True)['skills'][0]['status'], 'unknown')
         self.assertTrue((package/'SKILL.md').is_file())
