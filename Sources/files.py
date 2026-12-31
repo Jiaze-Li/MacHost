@@ -36,6 +36,8 @@ class Inventory:
     def __init__(self, home, policy):
         self.home, self.policy = home, policy
         self.counts, self.issues, self.skipped = {}, [], set()
+        self.sizes = {}
+        self.exclude = None
         self.left = 5_000_000
         self.apps = set(policy.get('appFolders', []))
         self.device = home.stat().st_dev
@@ -101,7 +103,7 @@ class Inventory:
                 self.issue(rel, dest)
 
     def walk(self, root, rel='', depth=0, inspect=True, parent_fd=None):
-        total = 0
+        total = size = 0
         fd = None
         try:
             fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
@@ -114,7 +116,7 @@ class Inventory:
                     if self.left < 0:
                         raise OverflowError('entry limit')
                     key = rel + '/' + entry.name if rel else entry.name
-                    if key in SKIP or entry.name.endswith('.icloud'):
+                    if key == self.exclude or key in SKIP or entry.name.endswith('.icloud'):
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
@@ -141,8 +143,10 @@ class Inventory:
                                 self.issue(key, 'code')
                                 child = False
                             total += self.walk(entry.name, key, depth + 1, child, fd)
+                            size += self.sizes.get(key, 0)
                         elif stat.S_ISREG(info.st_mode):
                             total += 1
+                            size += info.st_blocks * 512
                     except (OSError, RuntimeError):
                         self.skipped.add(key)
         except OSError:
@@ -152,25 +156,36 @@ class Inventory:
                 os.close(fd)
         if total:
             self.counts[rel] = total
+            self.sizes[rel] = size
         return total
 
-    def growth(self, base, missed=()):
-        # Select the most specific growing folders, not every ancestor.
+    def growth(self, base, missed=(), sizes=None):
         threshold = self.policy['growth']
         if type(threshold) != int or threshold < 1:
             raise ValueError('growth')
-        blocked, rows = set(), []
+        sizes = sizes or {}
+        # Compare only paths visible on both passes. Exclude their ancestors
+        # too, so restored access cannot appear as new usage.
+        missed = self.skipped.union(missed)
+        blocked = {''} if missed else set()
         for key in missed:
-            blocked.add(key)
-            while '/' in key:
-                key = key.rsplit('/', 1)[0]
+            while key:
                 blocked.add(key)
-        missed = set(missed)
+                key = key.rpartition('/')[0]
+        rows, claimed = [], {}
         for key, count in self.counts.items():  # walk is post-order
-            delta = count - base.get(key, 0)
-            if not key or delta < threshold or key in blocked:
+            if key in blocked:
                 continue
-            if any(str(parent) in missed for parent in Path(key).parents):
+            used, files = claimed.pop(key, (0, 0))
+            change = self.sizes.get(key, 0) - sizes.get(key, 0)
+            delta = count - base.get(key, 0)
+            extra, added = change - used, delta - files
+            show = extra > 0 or added >= threshold
+            if key:
+                parent = key.rpartition('/')[0]
+                u, n = claimed.get(parent, (0, 0))
+                claimed[parent] = (u + (change if show else used), n + (delta if show else files))
+            if not show or (missed and any(str(p) in missed for p in Path(key).parents)):
                 continue
             tool = next((v for k, v in self.policy['tools'].items()
                          if key == k or key.startswith(k + '/')), '')
@@ -178,17 +193,32 @@ class Inventory:
                 if folder in key.split('/'):
                     tool = name
                     break
-            rows.append((delta, (tool + '  ·  ' if tool else '') + '~/' + key))
-            while '/' in key:
-                key = key.rsplit('/', 1)[0]
-                blocked.add(key)
-        return [f'+{n:,}    {label}' for n, label in sorted(rows, reverse=True)]
+            label = (tool + '  ·  ' if tool else '') + '~/' + key
+            if used or files:
+                label += '（其余）'
+            rows.append((extra, added, label))
+        return [f'{space(size)}  {n:+,} 个文件    {label}'
+                for size, n, label in sorted(rows, reverse=True)[:100]]
+
+
+def space(size):
+    for scale, unit in [(10**9, 'GB'), (10**6, 'MB'), (1000, 'KB')]:
+        if abs(size) >= scale:
+            return f'{size / scale:+.2f} {unit}'
+    return f'{size:+} B'
+
+
+def available(home):
+    volume = os.statvfs(home)
+    return volume.f_bavail * volume.f_frsize
 
 
 def scan(state, inventory, reset):
     state.mkdir(parents=True, exist_ok=True)
     with (state / 'files.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if inventory.home in state.parents:
+            inventory.exclude = str(state.relative_to(inventory.home))
         inventory.walk(inventory.home)
         critical = {'', 'Library', 'Downloads', 'Desktop', 'Documents'}
         for root in inventory.roots.values():
@@ -198,16 +228,24 @@ def scan(state, inventory, reset):
             raise RuntimeError('incomplete scan')
         now = time.time()
         baseline = state / 'files-base.gz'
-        replace = reset or not baseline.exists()
-        if replace:
-            base = dict(time=now, counts=inventory.counts, skipped=sorted(inventory.skipped))
-        else:
+        free = available(inventory.home)
+        base = None
+        if baseline.exists():
             with gzip.open(baseline) as src:
                 base = json.load(src)
-        growth = inventory.growth(base['counts'], base['skipped'])
+        replace = reset or base is None or 'free' not in base or free > base['free']
         if replace:
+            previous = base
+            base = dict(time=now, free=free, sizes=inventory.sizes,
+                        counts=inventory.counts, skipped=sorted(inventory.skipped))
+        growth = inventory.growth(base['counts'], base['skipped'], base['sizes'])
+        if replace:
+            if previous is not None:
+                write(state / 'files-previous.gz', previous)
             write(baseline, base)
-        write(state / 'files.json', dict(time=now, start=base['time'], growth=growth[:100],
+        net = inventory.sizes[''] - base['sizes']['']
+        write(state / 'files.json', dict(time=now, start=base['time'], growth=growth,
+              free=free, best=base['free'], unattributed=base['free'] - free - net,
               issues=inventory.grouped()[:100], skipped=len(inventory.skipped),
               threshold=inventory.policy['growth'], count=inventory.counts['']))
 
