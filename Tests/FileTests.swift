@@ -19,10 +19,16 @@ import SwiftUI
     try fm.createDirectory(at: evidence, withIntermediateDirectories: true)
     try Data("2026-01-01T00:00:00Z observe pid=2\n".utf8).write(to: evidence.appending(path: "desktop.log"))
     try Data("2026-01-01T00:00:01Z claude\n".utf8).write(to: evidence.appending(path: "denials.log"))
-    let rows = ProtectionRows.read(home: home)
+    await model.refresh(list: list.path, home: home)
+    let rows = model.protections
     expect(rows.contains { $0.contains("claude") && $0.contains("00:00:01") }, "显示拒绝记录")
     expect(!rows.contains { $0.contains("observe") }, "观察不等于拦截")
     expect(rows.contains { $0.contains("agent-isolated") && $0.contains("未安装") }, "缺少入口不能报已安装")
+    model.section = .files
+    try Data("2026-01-01T00:00:02Z codex\n".utf8).write(to: evidence.appending(path: "denials.log"))
+    await model.refresh(list: list.path, home: home)
+    expect(model.protections.contains { $0.contains("00:00:02Z codex") }, "停留在文件页刷新也更新记录")
+    model.section = .home
     let view = VStack(alignment: .leading, spacing: 13) {
         DashboardPicker(model: model)
         FileProtectionPage(model: model)

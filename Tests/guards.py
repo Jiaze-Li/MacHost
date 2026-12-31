@@ -52,12 +52,12 @@ class Guards(unittest.TestCase):
     def test_isolated(self):
         if self.run_tool('.build/session').stdout.strip() != 'desktop':
             self.skipTest('No GUI session for positive control')
-        shutil.copy('Guards/headless.sb', self.root)
+        (self.root / 'headless.sb').write_text('(version 1)(allow default)')
         p = self.run_tool('Guards/agent-isolated', '/bin/sh', '-c', '.build/session')
         self.assertEqual(p.stdout.strip(), 'headless', p.stderr)
         self.assertEqual(self.run_tool('Guards/agent-isolated', '/usr/bin/true').returncode, 0)
         (self.root / 'headless.sb').unlink()
-        self.assertNotEqual(self.run_tool('Guards/agent-isolated', '/usr/bin/true').returncode, 0)
+        self.assertEqual(self.run_tool('Guards/agent-isolated', '.build/session').stdout.strip(), 'headless')
 
     def test_lifecycle(self):
         def manage(action, tool):
@@ -107,3 +107,14 @@ class Guards(unittest.TestCase):
         p = self.run_tool('/usr/bin/python3', '-IB', 'Guards/manage.py', 'install', 'isolated', '--stage', self.home)
         self.assertNotEqual(p.returncode, 0)
         self.assertFalse(list(elsewhere.iterdir()))
+
+    def test_rotation(self):
+        shutil.copy('Guards/guard.py', self.root)
+        log = self.root / 'denials.log'
+        log.write_bytes(b'x' * 65536)
+        for client in ('claude','codex'):
+            p = self.run_tool('/usr/bin/python3', '-IB', self.root / 'guard.py', client,
+                              input=json.dumps({'tool_input': {'command': 'open -a Rhythm'}}))
+            self.assertEqual(p.returncode, 2)
+        self.assertEqual([s.split()[1] for s in log.read_text().splitlines()], ['claude','codex'])
+        self.assertEqual((self.root / 'denials.previous').read_bytes(), b'x' * 65536)

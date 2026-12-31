@@ -19,16 +19,14 @@ struct LockedFolder: Identifiable {
         checkedAt == nil ? "归档 · 检查中…" : folders.isEmpty ? "归档 · 没有安装锁" : locked ? "归档 · 已锁好" : "归档 · 未全部锁好"
     }
 
-    func refresh(list: String = Folders.installed) async {
+    func refresh(list: String = Folders.installed, home: URL = FileManager.default.homeDirectoryForCurrentUser) async {
         let result = await Task.detached(priority: .utility) {
             ((try? Folders.load(list)) ?? []).map { LockedFolder(path: $0, report: Lock.run([$0])) }
         }.value
         guard !Task.isCancelled else { return }
-        if showingFiles {
-            let rows = await Task.detached(priority: .utility) { ProtectionRows.read() }.value
-            guard !Task.isCancelled else { return }
-            protections = rows
-        }
+        let rows = await Task.detached(priority: .utility) { ProtectionRows.read(home: home) }.value
+        guard !Task.isCancelled else { return }
+        protections = rows
         folders = result
         checkedAt = Date()
     }
@@ -112,7 +110,6 @@ enum ProtectionRows {
         let fm = FileManager.default
         let hooks = ["guard.py", "desktop.py"].allSatisfy { fm.isReadableFile(atPath: root.appending(path: $0).path) }
         let isolated = fm.isExecutableFile(atPath: home.appending(path: ".local/bin/agent-isolated").path)
-            && fm.isReadableFile(atPath: root.appending(path: "headless.sb").path)
         return [
             "Guardian · \(guardian.title) · \(guardian.detail)\n磁盘、内存和受控任务 · " +
                 (events.isEmpty ? "暂无可读限制记录，详细日志仅管理员可读" : events),

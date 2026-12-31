@@ -84,8 +84,7 @@ def main():
                 if path.exists() and 'agent-guard/' in path.read_text():
                     parser.error('需先解除客户端接入 ' + config)
     elif args.tool == 'isolated':
-        files = {root / 'headless.sb': payload('headless.sb', 0o644),
-                 commands / 'agent-isolated': payload('agent-isolated')}
+        files = {commands / 'agent-isolated': payload('agent-isolated')}
     else:
         spec = dict(Label=label, ProgramArguments=[str(binary)], KeepAlive=True, RunAtLoad=True,
                     LimitLoadToSessionType='Aqua', ThrottleInterval=20, Umask=63)

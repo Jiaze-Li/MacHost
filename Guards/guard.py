@@ -12,12 +12,14 @@ def record(client):
     # A logging failure must never change the hook decision.
     try:
         path = ROOT / 'denials.log'
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        with os.fdopen(fd, 'ab') as stream:
-            if os.fstat(fd).st_size >= 65536:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        line = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) + ' ' + client + '\n'
+        for attempt in range(2):
+            with os.fdopen(os.open(path, flags, 0o600), 'ab') as stream:
+                if attempt or os.fstat(stream.fileno()).st_size < 65536:
+                    stream.write(line.encode())
+                    break
                 os.replace(path, ROOT / 'denials.previous')
-                return record(client)
-            stream.write((time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) + ' ' + client + '\n').encode())
     except OSError:
         pass
 

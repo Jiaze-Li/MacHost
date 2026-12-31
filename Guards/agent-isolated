@@ -1,3 +1,11 @@
 #!/bin/sh
 set -eu
-exec /usr/bin/sandbox-exec -f "$HOME/.local/share/agent-guard/headless.sb" "$@"
+exec /usr/bin/sandbox-exec -p '(version 1)
+(allow default)
+(deny mach-lookup
+    (global-name "com.apple.windowserver.active")
+    (global-name "com.apple.windowserver.session")
+    (global-name "com.apple.coreservices.launchservicesd")
+    (global-name "com.apple.lsd.open")
+    (global-name "com.apple.coreservices.appleevents"))
+(deny appleevent-send)' "$@"
