@@ -92,6 +92,13 @@ enum Lock {
         return String(cString: text)
     }
 
+    /// Missing ACL and a failed ACL read are different lock states.
+    static func noACL(_ fd: Int32) -> Bool {
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else { return errno == ENOENT }
+        acl_free(UnsafeMutableRawPointer(acl))
+        return false
+    }
+
     static func isLocked(_ fd: Int32, _ info: stat) -> Bool {
         let folder = info.st_mode & S_IFMT == S_IFDIR
         return info.st_uid == 0 && info.st_mode & (folder ? 0o022 : 0o222) == 0 && rule(fd) == (folder ? folderRule : nil)
@@ -105,12 +112,23 @@ enum Lock {
             && acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0
     }
 
+    static func withLocalFiles<T>(_ body: () throws -> T) throws -> T {
+        let kind = IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, scope = IOPOL_SCOPE_THREAD
+        let policy = getiopolicy_np(kind, scope)
+        guard policy >= 0, setiopolicy_np(kind, scope, IOPOL_MATERIALIZE_DATALESS_FILES_OFF) == 0
+        else { throw Failure.system("无法禁用云文件自动下载") }
+        defer { setiopolicy_np(kind, scope, policy) }
+        return try body()
+    }
+
     /// Without `apply` this only looks. `settled` skips whatever changed within the last hour.
     static func run(_ roots: [String], apply: Bool = false, settled: Bool = true, excluding: (stat) -> Bool = { _ in false }) -> Report {
-        // Looking at a file that is only in the cloud must not download it.
-        let policy = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
-        setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
-        defer { setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, policy) }
+        do {
+            return try withLocalFiles { scan(roots, apply: apply, settled: settled, excluding: excluding) }
+        } catch { return Report(failed: [String(describing: error)]) }
+    }
+
+    private static func scan(_ roots: [String], apply: Bool, settled: Bool, excluding: (stat) -> Bool) -> Report {
         var report = Report()
         let recent = time(nil) - 3600
         for root in roots {

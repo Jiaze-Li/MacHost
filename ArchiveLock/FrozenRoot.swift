@@ -22,7 +22,7 @@ struct FrozenRoot: Codable {
         guard fd >= 0 else { throw mismatch }
         defer { close(fd) }
         guard fstat(fd, &info) == 0, info.st_mode == S_IFREG | 0o644, info.st_uid == 0,
-              info.st_nlink == 1, Lock.rule(fd) == nil,
+              info.st_nlink == 1, Lock.noACL(fd),
               let bytes = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd()
         else { throw mismatch }
         return try JSONDecoder().decode([Self].self, from: bytes)
@@ -86,8 +86,7 @@ struct FrozenRoot: Codable {
                 }
                 if name == "." || name == ".." || name.hasPrefix(".freeze-") { continue }
                 guard Freeze.valid(name) else { throw Self.mismatch }
-                let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard file >= 0 else { throw Self.mismatch }
+                let file = try Freeze.openLocal(name, folder: folder)
                 defer { close(file) }
                 _ = try Freeze.checkFile(file, owner: 0)
             }

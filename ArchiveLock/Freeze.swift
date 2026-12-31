@@ -120,14 +120,22 @@ extension Freeze {
     static func checkFile(_ fd: Int32, owner: uid_t) throws -> stat {
         var info = stat()
         guard fd >= 0, fstat(fd, &info) == 0, info.st_uid == owner, info.st_mode == S_IFREG | 0o444,
-              info.st_flags & UInt32(SF_DATALESS) == 0, info.st_nlink == 1, Lock.rule(fd) == nil
+              info.st_flags & UInt32(SF_DATALESS) == 0, info.st_nlink == 1, Lock.noACL(fd)
         else { throw Failure("文件未锁定或未下载") }
         return info
     }
 
-    static func verifyFile(_ item: Item, at folder: Int32, name: String, owner: uid_t) throws {
+    static func openLocal(_ name: String, folder: Int32) throws -> Int32 {
+        var info = stat()
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_flags & UInt32(SF_DATALESS) == 0 else { throw Failure("本地没有可读的普通文件") }
         let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard file >= 0 else { throw Failure.system("无法复核文件") }
+        return file
+    }
+
+    static func verifyFile(_ item: Item, at folder: Int32, name: String, owner: uid_t) throws {
+        let file = try openLocal(name, folder: folder)
         defer { close(file) }
         let stat = try checkFile(file, owner: owner)
         var path = [CChar](repeating: 0, count: Int(PATH_MAX))

@@ -60,11 +60,15 @@ def register(path):
 
 run('sudo', build, 'install', archive)
 previous = (tool.parent / 'folders.json').read_bytes()
+run('sudo', build, 'install-freeze')
+installed = tool.stat().st_ino
+run(tool, 'status')
 run('sudo', build, 'register-freeze', archive / 'child', ok=False)
 run('sudo', build, 'register-freeze', parent, ok=False)
 register(frozen)
 register(second)
 assert (tool.parent / 'folders.json').read_bytes() == previous
+assert tool.stat().st_ino == installed
 run(tool, 'verify', frozen)
 run(tool, 'verify', second)
 run(tool, 'verify', parent, ok=False)

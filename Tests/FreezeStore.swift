@@ -6,6 +6,12 @@ import Foundation
 @main
 enum FreezeStoreTests {
     static func main() throws {
+        precondition(!Lock.noACL(-1))
+        let prior = getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD)
+        try Lock.withLocalFiles {
+            precondition(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) == IOPOL_MATERIALIZE_DATALESS_FILES_OFF)
+        }
+        precondition(getiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD) == prior)
         let fm = FileManager.default
         let base = URL(fileURLWithPath: Freeze.physical(fm.temporaryDirectory.path)).appendingPathComponent(UUID().uuidString)
         try fm.createDirectory(at: base, withIntermediateDirectories: false)
