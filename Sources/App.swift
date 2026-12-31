@@ -132,6 +132,8 @@ enum Page: String, CaseIterable {
 }
 
 struct Dashboard: View {
+    @State private var summary: HomeSummary?
+    @State private var reload = 0
     @StateObject private var resources = ResourceModel()
     @StateObject private var model = Model()
     @StateObject private var files = FileProtectionModel()
@@ -160,11 +162,16 @@ struct Dashboard: View {
             HStack {
                 DashboardPicker(model: files)
                 Spacer()
-                if files.section == .local { Text("本机统计 · 每天 11:15").foregroundStyle(.secondary) } else if files.section == .resources { Text("技能管理 · 只读预览").foregroundStyle(.secondary) } else if files.showingFiles {
+                if files.section == .home {
+                    Button("刷新", systemImage: "arrow.clockwise") {
+                        reload += 1
+                        Task { await model.refresh() }
+                    }.keyboardShortcut("r")
+                } else if files.section == .local { Text("本机统计 · 每天 11:15").foregroundStyle(.secondary) } else if files.section == .resources { Text("技能管理 · 只读预览").foregroundStyle(.secondary) } else if files.showingFiles {
                     Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
                         .foregroundStyle(.secondary)
                 } else {
-                    Text(ProcessInfo.processInfo.operatingSystemVersionString)
+                    Text(ProcessInfo.processInfo.operatingSystemVersionString).layoutPriority(-1).lineLimit(1)
                     Text("内存 \(ProcessInfo.processInfo.physicalMemory >> 30) GB")
                     Text("清单更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
                     Button(model.loading ? "采集中…" : "刷新", systemImage: "arrow.clockwise") {
@@ -172,7 +179,33 @@ struct Dashboard: View {
                     }.keyboardShortcut("r").disabled(model.loading)
                 }
             }
-            if files.section == .local { LocalFilesPage() } else if files.section == .resources { ResourcePage(model: resources) } else if files.showingFiles {
+            if files.section == .home {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let snapshot = model.overview {
+                            DiskPanel(snapshot: snapshot, status: model.disk)
+                            if !snapshot.warnings.isEmpty {
+                                Text(Set(snapshot.warnings).sorted().joined(separator: " · ")).foregroundStyle(.orange)
+                            }
+                        } else {
+                            Text("磁盘空间保护 · " + model.disk.displayed(at: Date()).title)
+                        }
+                        HomeDetails(files: files, resources: resources, summary: summary, jobs: model.overview?.jobs) {
+                            model.query = ""
+                            model.filter = nil
+                            model.page = .other
+                        }
+                    }
+                }.task(id: reload) { await resources.refresh() }
+                .task(id: phase == .active ? reload : -1) {
+                    guard phase == .active else { return }
+                    while !Task.isCancelled {
+                        summary = await Task.detached(priority: .utility) { HomeSummary() }.value
+                        await files.refresh()
+                        do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                    }
+                }
+            } else if files.section == .local { LocalFilesPage() } else if files.section == .resources { ResourcePage(model: resources) } else if files.showingFiles {
                 FileProtectionPage(model: files).task(id: phase) {
                     guard phase == .active else { return }
                     while !Task.isCancelled {
@@ -200,7 +233,12 @@ struct Dashboard: View {
                 }
                 ProgressView("正在读取本机状态").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }.padding(20).task {
+        }.padding(20)
+        .onChange(of: files.section) {
+            if files.section != .home && files.section != .resources { resources.stop() }
+        }
+        .onDisappear { resources.stop() }
+        .task {
             for await status in DiskStatus.updates() {
                 model.disk = status
             }
