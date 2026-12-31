@@ -17,11 +17,15 @@ class Inventory(unittest.TestCase):
         self.policy = dict(roots={'shared': str(self.entries)}, retired=['former'],
                            tools={'former': {'runtime': str(self.root / 'old')}})
 
-    def scan(self, previous=None, code=0):
+    def scan(self, previous=None, code=0, catalog=False):
         path = self.root / 'policy.json'
         path.write_text(json.dumps(self.policy))
         args = [sys.executable, '-I', '-B', str(Path(__file__).resolve().parents[1] /
                 'Sources/resources.py'), str(path)]
+        if catalog:
+            args.append('--catalog')
+        if isinstance(catalog, Path):
+            args.extend(['--codex-list', str(catalog)])
         if previous is not None:
             baseline = self.root / 'before'
             baseline.write_text(json.dumps(previous))
@@ -35,6 +39,75 @@ class Inventory(unittest.TestCase):
         dest.mkdir()
         (dest / 'SKILL.md').write_text(body)
         return dest
+
+    def test_catalog_keeps_distinct_copies_but_groups_shared_targets(self):
+        source = self.install('sample', '---\nname: sample\n---\nshared')
+        (self.entries / 'alias').symlink_to(source)
+        self.install('copy', '---\nname: sample\n---\nshared')
+        report = self.scan(catalog=True)
+        self.assertEqual(report['definitions'], 3)
+        self.assertEqual(len(report['skills']), 2)
+        self.assertEqual(sorted(len(s['entries']) for s in report['skills']), [1, 2])
+        self.assertTrue(all(s['status'] == 'unknown' for s in report['skills']))
+        self.assertFalse(report['complete'])
+
+    def test_warm_scan_and_restart_read_only_changed_definitions(self):
+        self.policy['retired'] = []
+        one = self.install('first', 'one') / 'SKILL.md'
+        self.install('second', 'two')
+        a = self.scan(catalog=True)
+        b = self.scan(a, catalog=True)
+        self.assertEqual((b['reads'], b['listings']), (0, 0))
+        one.write_text('replacement')
+        c = self.scan(b, catalog=True)
+        self.assertEqual((c['reads'], c['changed']), (1, ['shared/first']))
+        self.install('third', 'three')
+        d = self.scan(c, catalog=True)
+        self.assertEqual((d['reads'], d['added']), (1, ['shared/third']))
+        self.assertEqual(d['skills'], self.scan(catalog=True)['skills'])
+
+    def test_enabled_count_includes_system_and_missing_definitions(self):
+        skill = self.install('example', 'text')
+        (self.entries / 'alias').symlink_to(skill)
+        evidence = self.root / 'native.json'
+        rows = [dict(name='example', enabled=True, scope='system', path=str(skill / 'SKILL.md')),
+                dict(name='other', enabled=True, scope='user', path=str(self.root / 'outside')),
+                dict(name='off', enabled=False, scope='user', path=str(self.root / 'absent'))]
+        evidence.write_text(json.dumps(dict(data=[dict(skills=rows, errors=[])])))
+        report = self.scan(catalog=evidence)
+        self.assertEqual(report['enabled'], 2)
+        self.assertFalse(report['complete'])
+        self.assertEqual(sorted(s['status'] for s in report['skills']), ['active','unmapped'])
+
+    def test_retirement_preview_reuses_package_owner(self):
+        package = self.root / 'plugins' / 'example' / 'skills' / 'extra'
+        package.mkdir(parents=True)
+        (package / 'SKILL.md').write_text('body')
+        settings = self.root / 'settings.json'
+        settings.write_text('{"plugins":{"example":{"enabled":false}}}')
+        self.policy.update(packages={'items': str(self.root / 'plugins')},
+                           clients={'items': {'kind':'gemini','settings':str(settings)}},
+                           keep=['necessary'])
+        report = self.scan(catalog=True)
+        self.assertEqual(report['skills'][0]['status'], 'disabled')
+        self.assertEqual(report['skills'][0]['proposal'], 'review')
+        settings.write_text('{"plugins":{}}')
+        self.assertEqual(self.scan(report, catalog=True)['skills'][0]['status'], 'unknown')
+        self.assertTrue((package/'SKILL.md').is_file())
+
+    def test_only_configured_watch_paths_and_retargeted_alias(self):
+        target = self.root / 'outside'
+        target.mkdir()
+        (target / 'SKILL.md').write_text('first')
+        link = self.entries / 'alias'
+        link.symlink_to(target)
+        report = self.scan(catalog=True)
+        self.assertIn(str(target), report['watch'])
+        self.assertIn(str(self.entries), report['watch'])
+        link.unlink()
+        current = self.scan(report, catalog=True)
+        self.assertEqual(current['removed'], ['shared/alias'])
+        self.assertNotIn(str(target), current['watch'])
 
     def test_lifecycle(self):
         empty = self.scan()
