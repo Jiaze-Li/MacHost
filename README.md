@@ -208,3 +208,19 @@ app="$HOME/Applications/MacHost.app/Contents/MacOS/MacHost"
 # 在目标机指定已转移的原机清单
 "$app" migration-check "$HOME/MacHost-original.json"
 ```
+
+## 文件保护页与个人工具
+
+文件保护页复用 Guardian 心跳和归档巡检，并显示以下三个可单独安装的工具。页面只读，配置引用不代表当前会话加载了 Hook。没有使用管理员权限时，Guardian 的私有日志不可读。归档锁由文件系统执行，不记录每次失败的写入。
+
+| 工具参数 | 生效范围 | 核对方式 |
+|---|---|---|
+| agent | 已接入的命令 Hook。拒绝干扰桌面、绕过合并检查和严重内存压力下的新构建。desktop.py 另查电脑操作的应用目标 | 拒绝记录只留 UTC 时间和适配器名。静态检查不覆盖任意程序、后台服务或文件写入 |
+| desktop | 当前图形会话中新启动的应用。只对命中个人 SHA-256 清单且检查及时的程序请求终止 | desktop.log 区分观察、终止请求与确认。应用启动后才检查 |
+| isolated | 手动用 agent-isolated 启动的命令与子进程 | 拒绝连接桌面服务，诊断留在调用进程。文件和网络不隔离 |
+
+在仓库根目录运行 `make test-guards` 构建并验证，再用 `/usr/bin/python3 -IB Guards/manage.py install agent` 安装。将最后两项分别换成 `update` 或 `uninstall` 和上表工具参数即可单独升级或卸载。命令入口在 ~/.local/bin，程序与记录在 ~/.local/share/agent-guard。只给 desktop 安装 LaunchAgent，事先提供个人 blocked.sha256，每行一个小写指纹。卸载保留清单与记录。
+
+客户端设置由用户管理。命令 Hook 调用 `/usr/bin/python3 -I <安装目录>/guard.py <适配器>`，适配器可用 codex、claude、gemini、agy、opencode。电脑操作调用同目录 desktop.py。卸载 agent 前先断开这些引用，避免留下失效命令。安装器不改客户端权限。无须另装 CPU 采样器。
+
+Guardian 沿用 Service/manage.sh。仅在明确退役时，先 pause，再在交互终端执行 `sh Service/manage.sh uninstall 已安装版本摘要`。运行中、存在事故锁或待恢复升级时拒绝卸载。保留历史记录，可按原流程重新安装。归档锁升级使用原清单重跑 install，需要重新核对完整磁盘访问权限。

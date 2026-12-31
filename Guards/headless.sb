@@ -1,0 +1,9 @@
+(version 1)
+(allow default)
+(deny mach-lookup
+    (global-name "com.apple.windowserver.active")
+    (global-name "com.apple.windowserver.session")
+    (global-name "com.apple.coreservices.launchservicesd")
+    (global-name "com.apple.lsd.open")
+    (global-name "com.apple.coreservices.appleevents"))
+(deny appleevent-send)

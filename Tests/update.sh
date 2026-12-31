@@ -66,6 +66,13 @@ refuse() { if update; then echo "FAIL $1: accepted"; exit 1; fi; expect old "$1"
 reset new; update; expect new success
 calls=$(cat "$top/calls")
 if test "$1" = cases; then
+reset old
+if /bin/sh "$top/Service/manage.sh" uninstall "$hash"; then echo "FAIL removed running guardian"; exit 1; fi
+rm "$top/loaded"
+echo audit > "$db/events"
+/bin/sh "$top/Service/manage.sh" uninstall "$hash" || { echo "FAIL uninstall paused guardian"; exit 1; }
+test ! -e "$job" && test ! -e "$db/job.plist" && test ! -e "$db/guardian" && test "$(cat "$db/events")" = audit || exit 1
+reset new; update
 update; expect new 'already installed'
 test "$(cat "$top/calls")" = "$calls" || { echo 'FAIL repeated update changed something'; exit 1; }
 reset broken; refuse 'unhealthy version goes back'
