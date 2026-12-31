@@ -200,8 +200,8 @@ def remove_tree(parent, name, key, entries):
     kind, mode, value = entries[key]
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     require(stat.S_IMODE(info.st_mode) == mode, 'mode changed')
-    if kind == 'dir':
-        require(stat.S_ISDIR(info.st_mode), 'directory replaced')
+    if stat.S_ISDIR(info.st_mode):
+        require(kind == 'dir', 'directory replaced')
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             require(os.path.samestat(info, os.fstat(fd)), 'directory changed')
@@ -211,13 +211,15 @@ def remove_tree(parent, name, key, entries):
                 remove_tree(fd, child, child_key, entries)
         finally:
             os.close(fd)
+        require(os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)),
+                'directory replaced during removal')
         os.rmdir(name, dir_fd=parent)
         return
-    if kind == 'link':
-        require(stat.S_ISLNK(info.st_mode) and os.readlink(name, dir_fd=parent) == value,
+    if stat.S_ISLNK(info.st_mode):
+        require(kind == 'link' and os.readlink(name, dir_fd=parent) == value,
                 'link changed')
     else:
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'file replaced')
+        require(kind == 'file' and stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'file replaced')
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, 'rb') as stream:
             require(os.path.samestat(info, os.fstat(fd)), 'file replaced while opening')
@@ -230,6 +232,10 @@ def remove_tree(parent, name, key, entries):
 def stage_and_remove(roots, entries):
     # Move into private sibling directories on the same volume. Never walk
     # newly introduced paths for deletion. Preserve remaining data on error.
+    # Unix readlink supports dir_fd on macOS. Never fall back to resolving
+    # an absolute path on a Python build without that capability.
+    if any(item[0] == 'link' for item in entries.values()):
+        require(os.readlink in os.supports_dir_fd, 'readlink requires dir_fd support')
     staged = {}
     deleted = set()
     containers = []

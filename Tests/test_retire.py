@@ -132,6 +132,23 @@ class Retirement(unittest.TestCase):
         with self.assertRaises(ValueError):
             retire.plan(self.spec)
 
+    def test_link_capability_checked_before_staging(self):
+        entries = retire.snapshot({'tool': self.root})
+        with patch.object(os, "supports_dir_fd", os.supports_dir_fd - {os.readlink}):
+            with self.assertRaisesRegex(ValueError, "readlink"):
+                retire.stage_and_remove({'tool': self.root}, entries)
+        self.assertTrue(self.alias.is_symlink())
+        self.assertEqual(self.file.read_text(), 'one')
+
+    def test_readlink_relative_to_open_parent(self):
+        # Exercise the real system call even when the process cwd is elsewhere.
+        parent = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            self.assertIn(os.readlink, os.supports_dir_fd)
+            self.assertEqual(os.readlink('alias', dir_fd=parent), 'run')
+        finally:
+            os.close(parent)
+
     def test_staged_link_replacement(self):
         entries = retire.snapshot({'tool': self.root})
         external = self.home / 'external'
