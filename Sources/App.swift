@@ -43,10 +43,6 @@ enum Main {
             let result = Command.gate(bytes: mb * 1_000_000)
             print(result.rawValue)
             exit(result == .allow ? 0 : 75)
-        case "permissions" where args == ["permissions", "diff"] || args == ["permissions", "status"]:
-            let input = FileHandle.standardInput.readData(ofLength: 262145)
-            guard let report = try? PermissionReport(input) else { exit(64) }
-            print(report.summary(changesOnly: args[1] == "diff"))
         case "catalog" where args.count == 1:
             let data = FileHandle.standardInput.readData(ofLength: 262145)
             guard let rows = try? Catalog.rows(data) else { exit(64) }
@@ -83,17 +79,6 @@ enum Main {
             let snapshot = Processes.sample()
             print("可见", snapshot.rows.count, "不可读或已退出", snapshot.hidden, "不完整", snapshot.partial)
             for row in snapshot.rows where row.interpreter { print(row.id, row.name, row.script ?? "未确认脚本") }
-        case "file-protection" where args.count == 2 && args[1].hasPrefix("/"):
-            let result = NativeSeal.inspect(args[1])
-            print(result.rawValue)
-            if result != .verified { exit(75) }
-        case "file-protection" where args.count == 1:
-            guard let rows = try? FilePolicy.load(home: NSHomeDirectory()) else {
-                print("文件保护 · 未核验"); exit(75)
-            }
-            let coverage = FileCoverage(rows.map { $0.inspected() })
-            print(coverage.label)
-            if !coverage.enabled { exit(75) }
         case "overview" where args.count == 1:
             let disk = DiskStatus.sample()
             print("磁盘空间保护 · " + disk.title + " · " + disk.detail)
@@ -193,7 +178,7 @@ struct Dashboard: View {
                 FileProtectionPage(model: files).task(id: phase) {
                     guard phase == .active else { return }
                     while !Task.isCancelled {
-                        await files.refresh(inspect: true)
+                        await files.refresh()
                         do { try await Task.sleep(for: .seconds(60)) } catch { break }
                     }
                 }

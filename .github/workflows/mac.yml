@@ -14,37 +14,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Test file protection
-        run: |
-          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund @openai/codex@0.180.0
-          export PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
-          codex --version
-          python3 -B data-guard/test_guard.py
       - name: Test MacHost
-        if: success() || failure()
         run: |
           if [[ ! -x /usr/bin/timeout && ! -x /opt/homebrew/bin/gtimeout ]]; then
             brew install coreutils
           fi
           make test
-      - name: Compare ordinary, sandboxed and independently owned samples
-        if: success() || failure()
-        shell: bash
+      - name: Test the archive lock on a temporary folder
+        run: make test-lock
+      - name: Install, run and remove the lock on this disposable machine
         env:
           FIXTURE_RUNNER: ${{ runner.environment }}
-        run: |
-          set -euo pipefail
-          [[ "$FIXTURE_RUNNER" = github-hosted ]]
-          python3 -IB Tests/native_protection.py plain
-          python3 -IB Tests/native_protection.py sandbox
-          # Only system utilities touch the disposable fixture with elevated rights.
-          NATIVE_FIXTURE=$(sudo -n /usr/bin/mktemp -d /private/tmp/machost-native.XXXXXXXXXX)
-          export NATIVE_FIXTURE
-          trap 'sudo -n /bin/rm -f "$NATIVE_FIXTURE/sample"; sudo -n /bin/rmdir "$NATIVE_FIXTURE"' EXIT
-          printf sample | sudo -n /usr/bin/tee "$NATIVE_FIXTURE/sample" >/dev/null
-          sudo -n /bin/chmod 444 "$NATIVE_FIXTURE/sample"
-          sudo -n /bin/chmod 555 "$NATIVE_FIXTURE"
-          python3 -IB Tests/native_protection.py native
+        run: sh Tests/archive_lock_install.sh
