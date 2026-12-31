@@ -1,4 +1,6 @@
+import gzip
 import json
+from unittest.mock import patch
 from pathlib import Path
 import runpy
 import tempfile
@@ -10,6 +12,10 @@ Inventory = files['Inventory']
 
 class LocalFiles(unittest.TestCase):
     def setUp(self):
+        self.free = 130 * 10**9
+        mock = patch.dict(files['scan'].__globals__, available=lambda _: self.free)
+        mock.start()
+        self.addCleanup(mock.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
@@ -55,7 +61,7 @@ class LocalFiles(unittest.TestCase):
             (self.home / '.demo/run' / str(i)).touch()
         self.assertFalse(run()['growth'])
         (self.home / '.demo/run/third').touch()
-        self.assertEqual(run()['growth'], ['+3    Demo  ·  ~/.demo/run'])
+        self.assertEqual(run()['growth'], ['+0 B  +3 个文件    Demo  ·  ~/.demo/run'])
         self.assertFalse(run(True)['growth'])
         base = self.state / 'files-base.gz'
         previous = base.read_bytes()
@@ -64,6 +70,42 @@ class LocalFiles(unittest.TestCase):
         with self.assertRaises(OverflowError):
             files['scan'](self.state, inv, True)
         self.assertEqual(base.read_bytes(), previous)
+
+    def test_ratchet(self):
+        def run(gb, reset=False):
+            self.free = gb * 10**9
+            files['scan'](self.state, self.inventory(), reset)
+            return json.loads((self.state / 'files.json').read_text())
+
+        self.state.mkdir()
+        old = dict(time=1, counts={'': 1}, skipped=[])
+        files['write'](self.state / 'files-base.gz', old)
+        previous = self.state / 'files-previous.gz'
+        self.assertEqual(run(130)['best'], self.free)
+        self.assertEqual(json.loads(gzip.decompress(previous.read_bytes())), old)
+        peak = run(140)
+        self.assertEqual(peak['best'], self.free)
+        self.assertEqual(json.loads(gzip.decompress(previous.read_bytes()))['free'], 130 * 10**9)
+        self.assertEqual(run(140)['start'], peak['start'])
+        for name, size in [('Desktop/small', 4096), ('Backups/big', 200000)]:
+            (self.home / name).write_bytes(b'x' * size)
+        low = run(125)
+        self.assertEqual(low['best'], peak['best'])
+        self.assertIn('~/Backups', low['growth'][0])
+        self.assertIn('~/Desktop', low['growth'][1])
+        self.assertLess(low['unattributed'], 15 * 10**9)
+        self.assertEqual(run(135)['start'], peak['start'])
+        self.assertFalse(run(150)['growth'])
+        self.assertEqual(run(120, True)['best'], self.free)
+        self.assertEqual(json.loads(gzip.decompress(previous.read_bytes()))['free'], 150 * 10**9)
+
+    def test_parent_remainder_and_existing_file(self):
+        inv = self.inventory()
+        inv.counts = {'Desktop/sub': 1, 'Desktop': 2, '': 2}
+        inv.sizes = {'Desktop/sub': 3000, 'Desktop': 4000, '': 4000}
+        old = {'Desktop/sub': 1000, 'Desktop': 1000, '': 1000}
+        self.assertEqual(inv.growth(inv.counts, sizes=old), [
+            '+2.00 KB  +0 个文件    ~/Desktop/sub', '+1.00 KB  +0 个文件    ~/Desktop（其余）'])
 
     def test_incomplete(self):
         inv = self.inventory()
