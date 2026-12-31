@@ -281,10 +281,10 @@ extension Guardian {
         for note in activity.takeNotes() { control.record("tick=\(sample.seconds) \(note)") }
         let power = sentinel.lastPower.map { $0 ? "accepted" : "rejected" } ?? "none"
         let event = "level=\(level) action=\(action.rawValue) power=\(power)"
-        let key = event + " rapid=\(rapid) observing=\(observing)"
+        let key = event + " apfsQuery=\(sample.apfsQuery) rapid=\(rapid) observing=\(observing)"
         let firstWriter = observing && !recordedWriter && writer != "writer=unknown"
         if firstWriter || key != lastEvent || sample.seconds - recorded >= 60 || action == .shutdown {
-            let detail = "free=\(sample.free ?? -1) data=\(sample.data ?? -1) apfs=\(sample.container ?? -1) objects=\(sample.objects ?? -1) swap=\(sample.swap ?? -1) pressure=\(sample.pressure ?? -1)"
+            let detail = "free=\(sample.free ?? -1) data=\(sample.data ?? -1) apfs=\(sample.container ?? -1) objects=\(sample.objects ?? -1) swap=\(sample.swap ?? -1) pressure=\(sample.pressure ?? -1) apfsQuery=\(sample.apfsQuery) apfsMs=\(sample.apfsMs)"
             control.record("tick=\(sample.seconds) \(event) \(detail) rapid=\(rapid) \(writer) \(phase) recovering=\(sentinel.recovering)")
             if firstWriter { recordedWriter = true }
             lastEvent = key

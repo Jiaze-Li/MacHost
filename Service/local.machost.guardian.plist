@@ -4,6 +4,7 @@
     <key>Label</key><string>local.machost.guardian</string>
     <key>ProgramArguments</key>
     <array><string>/private/var/db/machost/guardian</string></array>
+    <key>ProcessType</key><string>Interactive</string>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
     <key>ThrottleInterval</key><integer>10</integer>

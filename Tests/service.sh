@@ -9,6 +9,10 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :Label' "$job")" = local.machost.guard
 test "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$job")" = /private/var/db/machost/guardian
 test "$(/usr/libexec/PlistBuddy -c 'Print :KeepAlive' "$job")" = true
 test "$(/usr/libexec/PlistBuddy -c 'Print :RunAtLoad' "$job")" = true
+# The default launchd policy throttles both the monitor and its time-critical disk query.
+test "$(/usr/libexec/PlistBuddy -c 'Print :ProcessType' "$job")" = Interactive || {
+    echo 'FAIL · Guardian sampling must not inherit default launchd throttling'; exit 1
+}
 inventory=$(/usr/bin/python3 -B Tests/tart.py --pressure --check)
 printf '%s\n' "$inventory"
 # A normal service build must also target the older guest.
