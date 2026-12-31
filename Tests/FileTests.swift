@@ -44,6 +44,15 @@ import SwiftUI
         expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
         expect(model.section == [.files, .overview, .local, .resources][index - 1], "页面选择与资源管理切换")
     }
+    expect(navigation.segmentCount == 6 && navigation.label(forSegment: 5) == "运维", "主导航可打开运维，原四页位置不变")
+    navigation.selectedSegment = 5
+    expect(navigation.sendAction(navigation.action, to: navigation.target) && model.section == .operations, "打开运维")
+    let ops = NSHostingView(rootView: OperationsPage().frame(width: 860, height: 520))
+    ops.frame = CGRect(x: 0, y: 0, width: 860, height: 520)
+    ops.layoutSubtreeIfNeeded()
+    let tabs = picker(in: ops)
+    expect((0..<4).compactMap { tabs?.label(forSegment: $0) } == ["脚本与任务", "停用与恢复", "开发环境", "换机核对"],
+           "运维页提供清单、可逆操作、空间核查和换机核对入口")
     let store = LocalStore(root: home)
     try fm.createDirectory(at: store.tidy, withIntermediateDirectories: true)
     expect(try! store.switches().isEmpty, "旧安装默认沿用现有规则")
@@ -66,6 +75,12 @@ import SwiftUI
     expect(summary.tidy == "仅预览", "首页不得把预览写成已清理")
     try Data(record.replacingOccurrences(of: "false", with: "true").utf8).write(to: log)
     expect(HomeSummary(store: store).tidy == "已执行", "首页标明实际执行")
+    let mixed = FileReport(time: 1, start: 1, count: 1, threshold: 10, skipped: 0,
+                           issues: ["~/.zprofile  →  ~/dotfiles", "~/.local/bin/demo  →  ~/dotfiles",
+                                    "~/Library/LaunchAgents/demo.plist  →  ~/dotfiles",
+                                    "~/Desktop/demo 下 2 项  →  ~/Downloads/scripts", "~/Downloads/a.py  →  ~/Downloads/scripts"], growth: [])
+    expect(mixed.locationHints.map { String($0.prefix(2)) } == ["配置", "命令", "启动", "整组", "源码"],
+           "位置提示按来源区分，混合目录不直接建议整体迁走")
     let inventory = home.appending(path: "skills.json")
     let skillRoot = home.appending(path: "Skills")
     let skillDir = skillRoot.appending(path: "sample")

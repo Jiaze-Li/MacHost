@@ -6,6 +6,19 @@ enum Main {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         switch args.first {
+        case "automation", "development", "migration", "migration-check":
+            let compare = args[0] == "migration-check"
+            guard compare ? args.count == 2 && args[1].hasPrefix("/") : args.count == 1 else { exit(64) }
+            let area: OperationArea = args[0] == "automation" ? .automation : args[0] == "development" ? .development : .migration
+            do {
+                let result = try area.load(baseline: compare ? URL(fileURLWithPath: args[1]) : nil)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                FileHandle.standardOutput.write(try encoder.encode(result))
+            } catch {
+                FileHandle.standardError.write(Data("读取失败，请检查采集范围或清单格式。\n".utf8))
+                exit(2)
+            }
         case "skill-links" where getuid() != 0 && (args.count == 1 || (args.count == 2 && args[1].hasPrefix("/"))):
             guard let reply = SkillCatalog.run(policy: args.dropFirst().first, ["--apply-links"], timeout: 16) else { exit(2) }
             FileHandle.standardOutput.write(reply.data)
@@ -167,6 +180,8 @@ struct Dashboard: View {
                         reload += 1
                         Task { await model.refresh() }
                     }.keyboardShortcut("r")
+                } else if files.section == .operations {
+                    Text("按需核对本机环境").foregroundStyle(.secondary)
                 } else if files.section == .local { Text("本机统计 · 每天 11:15").foregroundStyle(.secondary) } else if files.section == .resources { Text("技能管理 · 只读预览").foregroundStyle(.secondary) } else if files.showingFiles {
                     Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
                         .foregroundStyle(.secondary)
@@ -205,6 +220,8 @@ struct Dashboard: View {
                         do { try await Task.sleep(for: .seconds(60)) } catch { break }
                     }
                 }
+            } else if files.section == .operations {
+                OperationsPage()
             } else if files.section == .local { LocalFilesPage() } else if files.section == .resources { ResourcePage(model: resources) } else if files.showingFiles {
                 FileProtectionPage(model: files).task(id: phase) {
                     guard phase == .active else { return }

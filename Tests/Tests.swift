@@ -11,6 +11,7 @@ func expect(_ ok: Bool, _ message: String) {
     static func main() async {
         try! testViewerInstall()
         try! await testFileProtection()
+        try! testOperations()
         do {
             let six = ["0:16000", "1:15400", "2:15500", "3:15200", "4:15300", "5:15000"]
             expect(try! Command.replay(six).last == "5 shutdown", "三组峰谷的最后一次读数触发判定")

@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/Home.swift Sources/LocalFiles.swift .build/FileScript.swift Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := .build/OperationsScript.swift Sources/Operations.swift Sources/Home.swift Sources/LocalFiles.swift .build/FileScript.swift Sources/ResourcePage.swift Sources/RetireSheet.swift Sources/ViewerInstall.swift .build/ResourceScript.swift ArchiveLock/Lock.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift Sources/Runaway.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -36,6 +36,10 @@ sync:
 	mkdir -p .build
 	/usr/bin/python3 -I -B -c 'import pathlib; print("enum ResourceScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/resources.py").read_text() + "\n\"\"\"# }")' > $@
 
+.build/OperationsScript.swift: Sources/embed_operations.py Sources/automation.py Sources/lifecycle.py Sources/development.py Sources/migration.py Makefile
+	mkdir -p .build
+	/usr/bin/python3 -I -B Sources/embed_operations.py > $@
+
 test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
 	/bin/sh -n Runner/enable.sh
 	$(TIMEOUT) -k 2 60 /bin/sh Tests/update.sh
@@ -47,9 +51,14 @@ test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaw
 	$(TIMEOUT) 240 /usr/bin/python3 -I -B Tests/test_traces.py
 	$(TIMEOUT) 30 .build/tests
 	$(TIMEOUT) 20 sh Tests/cli.sh
-.build/tests: $(BIN) $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift Makefile
+	$(TIMEOUT) 30 /usr/bin/python3 -I -B Tests/test_automation.py
+	$(TIMEOUT) 30 /usr/bin/python3 -I -B Tests/test_lifecycle.py
+	$(TIMEOUT) 40 /usr/bin/python3 -I -B Tests/test_development.py
+	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_migration.py
+	$(TIMEOUT) 240 sh Tests/operations.sh
+.build/tests: $(BIN) $(CORE) $(VIEW) Tests/FileTests.swift Tests/OperationsTests.swift Tests/Tests.swift Makefile
 	mkdir -p .build
-	$(SWIFTC) -parse-as-library $(CORE) $(VIEW) Tests/FileTests.swift Tests/Tests.swift -o $@
+	$(SWIFTC) -parse-as-library $(CORE) $(VIEW) Tests/FileTests.swift Tests/OperationsTests.swift Tests/Tests.swift -o $@
 
 status: $(BIN)
 	$(TIMEOUT) 20 $(BIN) --status

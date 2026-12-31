@@ -1,0 +1,138 @@
+"""Appended to automation.py's definitions. Never load, unload or run a job."""
+import ctypes
+import hashlib
+import sys
+
+PARK = Path('Library/Application Support/MacHost/lifecycle')
+
+
+def _directories(home, parent, create=False):
+    path = home
+    for part in parent.relative_to(home).parts:
+        path /= part
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if create:
+                raise
+            return
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise ValueError('unsafe folder')
+
+
+def _version(path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size)
+
+
+def _unloaded(label):
+    try:
+        probe = subprocess.run(['/bin/launchctl', 'print', f'gui/{os.getuid()}/{label}'],
+                               capture_output=True, text=True, timeout=1)
+        return probe.returncode == 113 and f'Could not find service "{label}" in domain' in probe.stderr
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return False
+
+
+def _choices(home, label):
+    if label not in SOURCES or os.getuid() == 0:
+        raise ValueError('not managed')
+    agent = home / 'Library/LaunchAgents' / (label + '.plist')
+    park = home / PARK
+    _directories(home, agent.parent)
+    _directories(home, park)
+    paused, retired = (park / (label + suffix) for suffix in ('.paused', '.retired'))
+    found = [p for p in (agent, paused, retired) if os.path.lexists(p)]
+    if not found:
+        return []
+    if len(found) != 1:
+        raise ValueError('multiple copies')
+    current = found[0]
+    source = _root(home) / SOURCES[label] / agent.name
+    if current != agent:
+        jobs = list(_jobs(home))
+        original = _read(current, private=True)
+        parsed = plistlib.loads(original)
+        if (source.resolve(strict=True) != source or _read(source, private=True) != original
+                or not isinstance(parsed, dict) or parsed.get('Label') != label
+                or any(job['Label'] == label for _, job in jobs)):
+            raise ValueError('not uniquely recoverable')
+        state = '已退役' if current == retired else '已移出 · 下次登录停用'
+        options = [('restore', current, agent, state, '恢复入口，下次登录生效，不主动启动', source)]
+        if current == paused and _unloaded(label):
+            options.append(('retire', current, retired, '已停用', '仅退役启动入口，保留原始配置和脚本，可恢复', source))
+        return options
+    if not managed(home, label):
+        raise ValueError('not managed')
+    return [('pause', current, paused, '已安装', '保留原件，下次登录停用，当前会话不变', source)]
+
+
+def _fingerprint(item):
+    action, current, destination, _, _, source = item
+    identity = (action, str(current), str(destination), str(source), _version(current),
+                _version(source), _version(current.parent)[:2])
+    return hashlib.sha256(repr(identity).encode() + _read(current, private=True)).hexdigest()
+
+
+def _token(item):
+    try:
+        destination = _version(item[2].parent)[:2]
+    except FileNotFoundError:
+        destination = None
+    return hashlib.sha256(repr((_fingerprint(item), destination)).encode()).hexdigest()
+
+
+def _move(home, item, token):
+    _, current, destination, _, _, _ = item
+    snapshot = _fingerprint(item)
+    if token != _token(item):
+        raise ValueError('changed')
+    _directories(home, destination.parent, create=True)
+    with_dir = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    old = os.open(current.parent, with_dir)
+    try:
+        new = os.open(destination.parent, with_dir)
+        try:
+            if not all(os.path.samestat(os.fstat(fd), path.parent.lstat())
+                       for fd, path in ((old, current), (new, destination))) or snapshot != _fingerprint(item):
+                raise ValueError('changed')
+            # Darwin RENAME_EXCL. Neither an existing file nor a symlink can be replaced.
+            rename = ctypes.CDLL(None, use_errno=True).renameatx_np
+            if rename(old, os.fsencode(current.name), new, os.fsencode(destination.name), 4):
+                raise OSError(ctypes.get_errno(), 'move failed')
+        finally:
+            os.close(new)
+    finally:
+        os.close(old)
+
+
+def lifecycle(home, args):
+    if not args:
+        rows, warnings = [], []
+        for label in SOURCES:
+            try:
+                for item in _choices(home, label):
+                    action, _, _, state, detail, _ = item
+                    rows.append(dict(group='启动项', title=label, label=label, state=state,
+                                     detail=detail, action=action, token=_token(item)))
+            except ERRORS:
+                warnings.append(label + ' 无法核实唯一正本或安全路径，禁止操作')
+        print(json.dumps(dict(rows=rows, warnings=warnings), ensure_ascii=False))
+        return 0
+    try:
+        action, label, token = args
+        for item in _choices(home, label):
+            if item[0] == action:
+                _move(home, item, token)
+                print(item[4])
+                return 0
+    except ERRORS:
+        pass
+    print('状态已变或无法安全操作，请刷新核对')
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(lifecycle(Path.home(), sys.argv[1:]))

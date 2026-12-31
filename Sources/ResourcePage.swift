@@ -43,7 +43,7 @@ struct ResourceReport: Decodable {
         let collision, conflict: Bool
         let package: String?
     }
-    struct Entry: Decodable { let path: String; let lock_hint: String? }
+    struct Entry: Decodable { let path: String; let lock_hint, sha256: String? }
     struct Reference: Decodable, Hashable { let name, path, text: String; let skill: String? }
     struct Retired: Decodable { let bodies, references: Int }
     let references: [Reference]?
