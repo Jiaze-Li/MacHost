@@ -105,27 +105,15 @@ CLIENTS = {
 }
 
 
-def trusted(conf, folder):
-    """Codex trusts a listed folder, its repository, or the main checkout of its worktree."""
-    folder, git = real(folder), ["git", "-C", folder, "rev-parse", "--path-format=absolute"]
-    ask = lambda what: subprocess.run([*git, what], capture_output=True, text=True).stdout.strip()
-    places = [folder, ask("--show-toplevel"), os.path.dirname(ask("--git-common-dir"))]
-    return any(p and f'[projects.{json.dumps(p, ensure_ascii=False)}]\ntrust_level = "trusted"' in conf for p in places)
-
-
 def run(name, args):
     exe, fixed = CLIENTS[name]
     data, config = protected()
     home = real(os.environ.get("CODEX_HOME", CODEX[0].parent))
     if name == "codex" and home != real(CODEX[0].parent):
-        # A separate Codex home keeps Codex's own, stricter sandbox: read-only, or the workspace in a trusted project.
+        # Same boundary as every other client; this only checks the fallback profile that direct starts rely on.
         conf = Path(home) / "config.toml"
-        if conf not in CODEX or not same(codex_text(conf.read_text(), True, False), conf.read_text()):
+        if conf != CODEX[1] or not same(codex_text(conf.read_text(), True, False), conf.read_text()):
             raise Stop(f"{conf} 没有科研数据保护；先在普通终端运行 guard.py install codex")
-        where = next((b for a, b in zip(args, args[1:]) if a in ("-C", "--cd")), ".")
-        # The data-guard profile checked above is what holds the read-only rules; ":read-only" writes nowhere.
-        mode = ["-c", 'default_permissions="data-guard"'] if trusted(conf.read_text(), where) else []
-        os.execv(exe, [str(exe), *mode, *args])
     cmd = [str(exe), *fixed, *args]
     if sandboxed():  # ours cannot be added here, so the one around us must already cover everything
         box, left = [], writable(data + config)
@@ -181,7 +169,7 @@ def codex_text(text, on, full):
     was = "".join("# was: " + line for line in re.findall(keys, top, re.M))
     text = re.sub(keys, "", top, flags=re.M) + tables
     rules = "".join(f"{json.dumps(p, ensure_ascii=False)} = \"read\"\n" for p in data + config)
-    start = "data-guard" if full else ":read-only"  # run() picks data-guard for a trusted project
+    start = "data-guard" if full else ":read-only"  # direct invocation fallback
     # full: everything else stays writable and online, as before. Otherwise keep Codex's workspace sandbox.
     head = ('[permissions.data-guard.filesystem]\n":root" = "write"\n' if full else
             '[permissions.data-guard]\nextends = ":workspace"\n[permissions.data-guard.filesystem]\n')
