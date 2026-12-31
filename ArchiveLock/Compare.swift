@@ -67,25 +67,28 @@ struct Compare {
             && !path.hasSuffix("/.DS_Store")
     }
 
-    private mutating func files(_ root: String) -> Set<String> {
-        var found = Set<String>()
+    private mutating func files(_ root: String) -> (found: Set<String>, unread: [String]) {
+        var found = Set<String>(), unread = [String]()
         Tree.walk(root, visit: { path, _, info in
             let name = String(path.dropFirst(root.count + 1))
             if info.st_mode & S_IFMT == S_IFREG && Self.isRecord(name) { found.insert(name) }
         }, failed: { path, reason in
             if Self.isRecord(String(path.dropFirst(root.count + 1)) + "/") || path == root {
+                unread.append(path == root ? "" : String(path.dropFirst(root.count + 1)))
                 problems.append("读不到：\(path)（\(reason)）")
             }
         })
-        return found
+        return (found, unread)
     }
 
     private static func copy(_ source: String, _ target: String) throws {
+        try write(Database.isDatabase(source) ? Database.copy(source) : Data(contentsOf: URL(fileURLWithPath: source)), target)
+    }
+
+    private static func write(_ data: Data, _ target: String) throws {
         try FileManager.default.createDirectory(atPath: (target as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        if try Database.isDatabase(source) { return try Database.copy(source, target) }
-        let data = try Data(contentsOf: URL(fileURLWithPath: source))
         try data.write(to: URL(fileURLWithPath: target))
-        guard try Data(contentsOf: URL(fileURLWithPath: target)) == data else { throw Failure("副本和原件不一致：" + source) }
+        guard try Data(contentsOf: URL(fileURLWithPath: target)) == data else { throw Failure("副本和原件不一致：" + target) }
     }
 
     /// One record is a JSON file or a database row. Its fields keep the names of the objects around them.
@@ -124,7 +127,7 @@ struct Compare {
     }
 
     private mutating func compare(records old: String, _ new: String, _ now: Set<String>) throws {
-        for name in files(old).sorted() {
+        for name in files(old).found.sorted() {
             let before = old + "/" + name, after = new + "/" + name
             guard now.contains(name) else { problems.append("记录消失：" + name); continue }
             if try Database.isDatabase(before) {
@@ -182,22 +185,30 @@ struct Compare {
         let only = hashes.filter { $0.key.hasPrefix(folders.library + "/") && $0.key.hasSuffix("/payload.bin") && !archived.contains($0.value) }
         notes.append("Library 里有、归档里没有相同内容的原件 \(only.count) 个")
 
-        let before = problems.count
-        let names = files(folders.library)
+        var (names, failed) = files(folders.library)
         for name in names.sorted() {
             do { try Self.copy(folders.library + "/" + name, target + "/" + name) }
-            catch { problems.append("没有复制成功：\(name)（\(error)）") }
+            catch {
+                failed.append(name)
+                names.remove(name)
+                problems.append("没有复制成功：\(name)（\(error)）")
+            }
         }
-        let copied = problems.count == before
-        if let previous { try compare(records: "\(folders.copies)/\(previous.name)/Library", target, names) }
+        if let previous {
+            // What could not be read now keeps its last good copy, so next time is still compared with that.
+            let old = "\(folders.copies)/\(previous.name)/Library"
+            for name in files(old).found.subtracting(names) where failed.contains(where: { $0.isEmpty || name == $0 || name.hasPrefix($0 + "/") }) {
+                try Self.write(Data(contentsOf: URL(fileURLWithPath: old + "/" + name)), target + "/" + name)
+                names.insert(name)
+            }
+            try compare(records: old, target, names)
+        }
 
         let text = ([previous.map { "和 \($0.name) 相比" } ?? "第一次比对，作为以后的基准",
                      "原件 \(hashes.count) 个，手填信息 \(names.count) 个文件", "", "问题 \(problems.count) 个"]
                     + problems + ["", "正常变化"] + notes).joined(separator: "\n") + "\n"
         try Data(text.utf8).write(to: URL(fileURLWithPath: folder + "/" + Self.result))
-        if copied {
-            try JSONEncoder().encode(hashes).write(to: URL(fileURLWithPath: folder + "/" + Self.baseline))
-        }
+        try JSONEncoder().encode(hashes).write(to: URL(fileURLWithPath: folder + "/" + Self.baseline))
         return (problems.count, folder)
     }
 }
@@ -273,7 +284,7 @@ enum Database {
     }
 
     /// SQLite's own backup, taken and checked inside one read transaction so that a running SpinLab cannot tear it.
-    static func copy(_ source: String, _ target: String) throws {
+    static func copy(_ source: String) throws -> Data {
         // SQLite removes its journal when done, which a locked folder refuses: build it outside, then copy it in.
         let work = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: false)
@@ -296,7 +307,7 @@ enum Database {
                 throw Failure("数据库副本已损坏：" + source)
             }
         }
-        try FileManager.default.copyItem(atPath: made, toPath: target)
-        guard try NSDictionary(dictionary: Self.rows(target)).isEqual(to: rows) else { throw Failure("数据库副本和原件不一致：" + source) }
+        guard try NSDictionary(dictionary: Self.rows(made)).isEqual(to: rows) else { throw Failure("数据库副本和原件不一致：" + source) }
+        return try Data(contentsOf: URL(fileURLWithPath: made))
     }
 }

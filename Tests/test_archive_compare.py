@@ -158,14 +158,39 @@ class Compare(unittest.TestCase):
             rows = "SELECT * FROM source_context ORDER BY 1"
             self.assertEqual(db.execute(rows).fetchall(), self.live.execute(rows).fetchall())
 
-    def test_failed_copy_never_becomes_the_baseline(self):
+    def test_damaged_database_is_reported_and_keeps_its_last_good_copy(self):
         self.compare(0)
+        self.live.close()
+        good = self.database.read_bytes()
+        self.database.write_bytes(good[:100] + b"junk" * ((len(good) - 100) // 4))
         self.other.unlink()
-        self.database.with_name("broken.sqlite").write_bytes(b"SQLite format 3\0" + b"junk" * 100)
-        self.compare(1)
-        self.database.with_name("broken.sqlite").unlink()
         problems, _ = self.compare(1)
+        self.assertIn("没有复制成功：_spinlab/library.sqlite", problems)
         self.assertIn("smp_2/sample.json", problems)
+        # The rest moved on: the lost record is not repeated, only the file that is still damaged.
+        problems, _ = self.compare(1)
+        self.assertNotIn("smp_2", problems)
+        self.assertIn("问题 1 个", problems)
+        self.database.write_bytes(good)
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            db.execute("DELETE FROM source_context WHERE source_id = 'src_1'")
+            db.commit()
+        problems, _ = self.compare(1)
+        self.assertIn("src_1", problems)
+
+    def test_unreadable_records_are_not_called_lost(self):
+        self.compare(0)
+        folder = self.other.parent
+        folder.chmod(0)
+        try:
+            problems, _ = self.compare(1)
+            self.assertIn("读不到", problems)
+            self.assertNotIn("记录消失", problems)
+        finally:
+            folder.chmod(0o755)
+        self.other.unlink()
+        problems, _ = self.compare(1)
+        self.assertIn("记录消失：records/samples/smp_2/sample.json", problems)
 
     def test_does_not_write_to_archive_or_library(self):
         def state():
