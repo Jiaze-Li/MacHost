@@ -78,7 +78,7 @@ import SwiftUI
     let mixed = FileReport(time: 1, start: 1, count: 1, threshold: 10, skipped: 0,
                            issues: ["~/.zprofile  →  ~/dotfiles", "~/.local/bin/demo  →  ~/dotfiles",
                                     "~/Library/LaunchAgents/demo.plist  →  ~/dotfiles",
-                                    "~/Desktop/demo 下 2 项  →  ~/Downloads/scripts", "~/Downloads/a.py  →  ~/Downloads/scripts"], growth: [])
+                                    "~/Desktop/demo 下 2 项  →  ~/Downloads/scripts", "~/Downloads/a.py  →  ~/Downloads/scripts"], growth: [], free: nil, best: nil, unattributed: nil)
     expect(mixed.locationHints.map { String($0.prefix(2)) } == ["配置", "命令", "启动", "整组", "源码"],
            "位置提示按来源区分，混合目录不直接建议整体迁走")
     let inventory = home.appending(path: "skills.json")

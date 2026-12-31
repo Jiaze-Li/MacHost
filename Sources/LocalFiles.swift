@@ -25,6 +25,13 @@ struct FileReport: Decodable {
             return "核实位置 · " + item
         }
     }
+    let free, best, unattributed: Int64?
+
+    var spaceSummary: String? {
+        guard let free, let best, let unattributed, best >= free, free >= 0 else { return nil }
+        func gb(_ value: Int64) -> String { String(format: "%.2f GB", Double(value) / 1e9) }
+        return "最佳可用 \(gb(best))    当前可用 \(gb(free))    多占用 \(gb(best - free))    未归因 \(gb(unattributed))"
+    }
 }
 
 struct TidyRun: Decodable {
@@ -177,12 +184,19 @@ struct LocalFilesPage: View {
                 card("最近多了什么", "chart.line.uptrend.xyaxis") {
                     HStack {
                         if let r = report {
-                            Text("起点 \(stamp(r.start))   ·   只显示新增至少 \(r.threshold) 个文件的目录").foregroundStyle(.secondary)
+                            Text("起点 \(stamp(r.start))   ·   每天 11:15 统计，可用空间创新高时更新起点").foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button("设为新起点") { confirm = true }.disabled(scanning)
                     }
-                    if let r = report { findings(r.growth, "没有明显增长") }
+                    if let r = report {
+                        if let summary = r.spaceSummary {
+                            Text(summary).monospacedDigit()
+                            Text("按新增占用排序，最多 100 项。未归因是磁盘变化减去扫描范围内的净增长，可能为负。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else { Text("下次统计将建立空间基线").foregroundStyle(.secondary) }
+                        findings(r.growth, "没有明显增长")
+                    }
                 }
                 card("清理了什么", "sparkles") {
                     HStack {
@@ -231,6 +245,6 @@ struct LocalFilesPage: View {
         }.alert("重新统计并替换起点？", isPresented: $confirm) {
             Button("取消", role: .cancel) {}
             Button("设为新起点") { scan(reset: true) }
-        } message: { Text("以后将和本次统计相比，原起点不再保留。") }
+        } message: { Text("将从本次可用空间重新计算最佳值。仅保留上一版起点备份。") }
     }
 }
