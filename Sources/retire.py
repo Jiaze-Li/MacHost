@@ -69,6 +69,24 @@ def validate(spec):
     return roots
 
 
+def internal_target(root, path):
+    # A link must survive restoring this one root under a different name.
+    # Checking just the final realpath misses links that leave and re-enter.
+    target = os.readlink(path)
+    require(not os.path.isabs(target), 'absolute link')
+    current = path.parent
+    for part in Path(target).parts:
+        if part == '..':
+            require(current != root, 'link escapes root')
+            current = current.parent
+        else:
+            current = current / part
+            require(not current.is_symlink(), 'chained link')
+    require(root in current.parents and current.exists()
+            and path.resolve(strict=True) == current, 'external or broken link')
+    return target
+
+
 def snapshot(roots):
     entries = {}
     total = 0
@@ -83,10 +101,7 @@ def snapshot(roots):
             for child in sorted(path.iterdir()):
                 visit(root, child, key + '/' + child.name, device)
         elif stat.S_ISLNK(info.st_mode):
-            target = os.readlink(path)
-            require(not os.path.isabs(target) and root in path.resolve(strict=True).parents,
-                    'external or broken link ' + key)
-            entries[key] = ('link', mode, target)
+            entries[key] = ('link', mode, internal_target(root, path))
         else:
             require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'special or shared ' + key)
             total += info.st_size

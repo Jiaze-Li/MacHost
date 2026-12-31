@@ -93,6 +93,20 @@ class Retirement(unittest.TestCase):
                 retire.apply(self.spec, self.token, True)
         self.assertTrue((self.root / 'added').is_file())
 
+    def test_link_leaving_then_returning_is_not_portable(self):
+        self.alias.unlink()
+        self.alias.symlink_to('../sample/run')
+        self.assertEqual(self.alias.resolve(), self.file)
+        with self.assertRaises(ValueError):
+            retire.plan(self.spec)
+
+    def test_link_through_unarchived_directory(self):
+        self.alias.unlink()
+        (self.home / 'apps' / 'bridge').symlink_to(self.root)
+        self.alias.symlink_to('../bridge/run')
+        with self.assertRaises(ValueError):
+            retire.plan(self.spec)
+
     def test_public_repository(self):
         with patch.object(retire, "gh", return_value='{"private":false}'), self.assertRaises(ValueError):
             retire.apply(self.spec, self.token, True)
