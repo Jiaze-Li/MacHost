@@ -40,8 +40,11 @@ def discover(repo, bases):
             if '.git' not in dirs:
                 continue
             dirs.remove('.git')
-            config = Path(folder) / '.git/config'
-            if not config.is_symlink() and not config.parent.is_symlink() and config.is_file():
+            gitdir = Path(folder) / '.git'
+            if gitdir.is_symlink():
+                continue
+            config = gitdir / 'config'
+            if not config.is_symlink() and config.is_file():
                 if url.search(config.read_text()):
                     matches.append(folder)
     return sorted(set(matches))
@@ -58,7 +61,8 @@ def validate(spec):
         path = Path(raw).expanduser()
         require(path.is_absolute() and home in path.parents and path.parent != home
                 and path == path.resolve(strict=True) and path.is_dir(), 'unsafe root ' + raw)
-        require(not os.path.ismount(path) and not (path / '.git').is_file()
+        require(not os.path.ismount(path) and not (path / '.git').is_symlink()
+                and not (path / '.git').is_file()
                 and not (path / '.git/worktrees').exists()
                 and not (path / '.git/objects/info/alternates').exists(), 'not standalone')
         for other in roots.values():
@@ -139,12 +143,18 @@ def gh(*args):
 
 def transfer(repo, tag, archive, download):
     metadata = json.loads(gh('api', 'repos/' + repo))
-    require(metadata.get('private') is True and metadata['full_name'] == repo
-            and not metadata['archived'], 'expected the named private writable repository')
+    require(metadata.get('private') is True and metadata['full_name'] == repo,
+            'expected the named private repository')
+    require(not metadata['archived'], 'archived target: select a writable private backup repository')
     tags = json.loads(gh('release', 'list', '-R', repo, '--limit', '100', '--json', 'tagName'))
     if tag not in [row['tagName'] for row in tags]:
         gh('release', 'create', tag, str(archive), '-R', repo, '--latest=false',
            '--title', tag, '--notes', 'Private retirement backup. SHA-256 ' + digest(archive))
+    release = json.loads(gh('release', 'view', tag, '-R', repo, '--json', 'assets'))
+    matches = [asset for asset in release['assets'] if asset['name'] == archive.name]
+    require(len(matches) == 1 and matches[0].get('state') == 'uploaded'
+            and matches[0].get('digest') == 'sha256:' + digest(archive),
+            'missing or mismatched backup asset')
     gh('release', 'download', tag, '-R', repo, '--pattern', archive.name, '--output', str(download))
 
 
@@ -191,8 +201,10 @@ def remove_tree(parent, name, key, entries):
     info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     require(stat.S_IMODE(info.st_mode) == mode, 'mode changed')
     if kind == 'dir':
+        require(stat.S_ISDIR(info.st_mode), 'directory replaced')
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
+            require(os.path.samestat(info, os.fstat(fd)), 'directory changed')
             for child in os.listdir(fd):
                 child_key = key + '/' + child
                 require(child_key in entries, 'unlisted child')
@@ -202,11 +214,13 @@ def remove_tree(parent, name, key, entries):
         os.rmdir(name, dir_fd=parent)
         return
     if kind == 'link':
-        require(os.readlink(name, dir_fd=parent) == value, 'link changed')
+        require(stat.S_ISLNK(info.st_mode) and os.readlink(name, dir_fd=parent) == value,
+                'link changed')
     else:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'file replaced')
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         with os.fdopen(fd, 'rb') as stream:
+            require(os.path.samestat(info, os.fstat(fd)), 'file replaced while opening')
             require(hashlib.sha256(stream.read()).hexdigest() == value, 'file changed')
     require(os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)),
             'entry replaced')
@@ -257,6 +271,7 @@ def apply(spec, token, remove):
         pack(roots, entries, archive)
         verify(archive, entries)
         expected = digest(archive)
+        require(plan(spec)['approval'] == token, 'changed before backup')
         transfer(spec['repository'], tag, archive, download)
         require(digest(download) == expected, 'download mismatch')
         verify(download, entries)

@@ -1,4 +1,5 @@
 """Exercise retirement with disposable files and a fake remote."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -106,6 +107,54 @@ class Retirement(unittest.TestCase):
         self.alias.symlink_to('../bridge/run')
         with self.assertRaises(ValueError):
             retire.plan(self.spec)
+
+    def test_remote_preconditions(self):
+        tag = 'retirement-' + self.token[:24]
+        private = '{"private":true,"full_name":"owner/tool","archived":false}'
+        tags = json.dumps([{'tagName': tag}])
+        archived = private.replace('false', 'true')
+        for replies, reason in [([archived], 'archived'), ([private, tags, '{"assets":[]}'], 'asset'),
+                                ([private, tags, '{"assets":[{"name":"snapshot.tar","digest":"sha256:bad"}]}'],
+                                 'asset')]:
+            with patch.object(retire, 'gh', side_effect=replies) as cli:
+                with self.assertRaisesRegex(ValueError, reason):
+                    retire.apply(self.spec, self.token, True)
+                self.assertEqual(cli.call_count, len(replies))
+            self.assertTrue(self.file.exists())
+
+    def test_linked_git_metadata(self):
+        target = self.home / 'foreign'
+        target.mkdir()
+        (target / 'config').write_text('url = https://github.com/owner/tool.git')
+        (self.root / '.git').symlink_to(target)
+        self.assertEqual(retire.discover('owner/tool', [self.home]), [])
+        with self.assertRaises(ValueError):
+            retire.plan(self.spec)
+
+    def test_staged_link_replacement(self):
+        entries = retire.snapshot({'tool': self.root})
+        external = self.home / 'external'
+        external.write_text('one')
+        self.file.unlink()
+        self.file.symlink_to(external)
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with self.assertRaises(ValueError):
+                retire.remove_tree(fd, 'run', 'tool/run', entries)
+        finally:
+            os.close(fd)
+        self.assertEqual(external.read_text(), 'one')
+        self.assertTrue(self.file.is_symlink())
+
+    def test_drift_before_upload(self):
+        original = retire.pack
+        def mutate(*args):
+            original(*args)
+            self.file.write_text('late')
+        with patch.object(retire, 'pack', mutate), patch.object(retire, 'transfer') as remote:
+            with self.assertRaises(ValueError):
+                retire.apply(self.spec, self.token, True)
+            remote.assert_not_called()
 
     def test_public_repository(self):
         with patch.object(retire, "gh", return_value='{"private":false}'), self.assertRaises(ValueError):
