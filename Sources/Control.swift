@@ -83,10 +83,12 @@ struct Guardian {
     private var drops = 0
     private var observation: Reading?
     private(set) var nextInterval: UInt32 = 5
+    var mayStopProcess: Bool { activity.armed }
 
-    init(control: Control, collectWriter: (() -> String)? = nil, requestPowerOff: @escaping () -> Bool) {
+    init(control: Control, collectWriter: (() -> String)? = nil,
+         tools: Investigator.Tools = .init(), requestPowerOff: @escaping () -> Bool) {
         self.control = control
-        activity = collectWriter.map { WriterProbe(collect: $0) } ?? WriterProbe()
+        activity = collectWriter.map { WriterProbe(collect: $0) } ?? WriterProbe(tools: tools)
         minutes = MinuteWriter(directory: control.directory)
         let boot = control.session
         let sameBoot = control.incident.belongs(to: boot)
@@ -103,6 +105,9 @@ struct Guardian {
     @discardableResult
     mutating func receive(_ second: Int, free: Int64?, restriction: Action = .allow, level: String = "simulation", sample: Reading? = nil) -> Action {
         var action = sentinel.tick(second, free)
+        // Only the disk rules allow a termination. Memory limits and recovery mode never do.
+        // One failed reading neither grants nor withdraws it: the last permission just runs out.
+        if free != nil { activity.arm(action == .stop) }
         if action == .allow || (action == .hold && restriction == .stop) { action = restriction }
         let published: Action = (free ?? -1) < 0 && action == .hold ? .stop : action
         let mode = sentinel.recovering ? "recovery" : "live"
@@ -273,6 +278,7 @@ extension Guardian {
         } else {
             phase = "observation=none"
         }
+        for note in activity.takeNotes() { control.record("tick=\(sample.seconds) \(note)") }
         let power = sentinel.lastPower.map { $0 ? "accepted" : "rejected" } ?? "none"
         let event = "level=\(level) action=\(action.rawValue) power=\(power)"
         let key = event + " rapid=\(rapid) observing=\(observing)"

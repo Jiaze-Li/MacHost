@@ -34,7 +34,7 @@ def require_guest_target(name, report):
 
 def check_kit(files):
     for binary in files:
-        if binary.name not in {"isolation", "machost", "guardian", "vm-guardian"}:
+        if binary.name not in {"isolation", "machost", "guardian", "vm-guardian", "runaway"}:
             continue
         report = sp.run(["/usr/bin/otool", "-arch", "arm64", "-hv", "-l", binary],
                         capture_output=True, text=True, check=True, timeout=10).stdout
@@ -106,13 +106,13 @@ def capture_output(stream, transcript):
             print(data.decode("utf-8", "replace"), end="", flush=True)
 
 
-def run_writer(command):
+def run_writer(command, timeout=150):
     transcript = io.BytesIO()
     proc = sp.Popen(command, stdout=sp.PIPE, stderr=sp.STDOUT)
     try:
         reader = threading.Thread(target=capture_output, args=(proc.stdout, transcript), daemon=True)
         reader.start()
-        code = proc.wait(timeout=150)
+        code = proc.wait(timeout=timeout)
         reader.join(timeout=5)
         require(not reader.is_alive(), "pressure command output unavailable")
         if code:
@@ -140,7 +140,7 @@ def probe(guest, script):
     return "ready"
 
 
-def cycle(tart, kit, phase, script, pressure, prior_stop=False):
+def cycle(tart, kit, phase, script, pressure, prior_stop=False, writer_seconds=150):
     require((kit / Path(script).name).is_file(), "guest entry missing from staged kit")
     # No bridge, NAT or host-only interface. The peer never forwards packets.
     link, peer = socket.socketpair(type=socket.SOCK_DGRAM)
@@ -177,7 +177,7 @@ def cycle(tart, kit, phase, script, pressure, prior_stop=False):
                 require(prior_stop, "missing independent first boot evidence")
                 args.append("guest-stop-confirmed")
             if capture:
-                run_writer(guest + args)
+                run_writer(guest + args, writer_seconds)
             else:
                 sp.run(guest + args, timeout=150 if pressure else 70, check=True)
             if phase == "first":
@@ -217,14 +217,19 @@ def release(binary, job):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pressure", action="store_true")
+    parser.add_argument("--runaway", action="store_true",
+                        help="targeted stops first, then the pressure acceptance")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--tart", type=Path)
     parser.add_argument("--template", type=Path)
     parser.add_argument("--scratch", type=Path)
     opts = parser.parse_args()
-    entry = ROOT / "Tests" / ("pressure.sh" if opts.pressure else "guest.sh")
+    opts.pressure = opts.pressure or opts.runaway
+    entry = ROOT / "Tests" / ("runaway.sh" if opts.runaway else "pressure.sh" if opts.pressure else "guest.sh")
     script = f"{SHARE}/{entry.name}"
     files = [entry, ROOT / ".build/machost", ROOT / ".build/isolation"]
+    if opts.runaway:
+        files += [ROOT / "Tests/pressure.sh", ROOT / ".build/runaway"]
     if opts.pressure:
         files += [ROOT / "Tests/power.awk", ROOT / ".build/guardian", ROOT / "Service/local.machost.guardian.plist"]
     else:
@@ -277,7 +282,8 @@ def main():
         prior_stop = False
         for phase in ("first", "second"):
             print("Guest boot:", phase, flush=True)
-            prior_stop = cycle(tart, kit, phase, script, opts.pressure, prior_stop)
+            prior_stop = cycle(tart, kit, phase, script, opts.pressure, prior_stop,
+                               660 if opts.runaway else 150)
     if opts.pressure:
         print("Verified release=" + tested, flush=True)
     print("PASS · disposable guest drill complete")
