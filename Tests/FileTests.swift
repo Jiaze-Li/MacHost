@@ -20,7 +20,20 @@ import SwiftUI
     try Data("2026-01-01T00:00:00Z observe pid=2\n".utf8).write(to: evidence.appending(path: "desktop.log"))
     try Data("2026-01-01T00:00:01Z claude\n".utf8).write(to: evidence.appending(path: "denials.log"))
     await model.refresh(list: list.path, home: home)
+    for (link, destination) in [(".codex-api/hooks.json", ".codex/hooks.json"),
+                                (".claude/settings.json", "dotfiles/claude/.claude/settings.json"),
+                                (".gemini/settings.json", "other.json")] {
+        let target = home.appending(path: destination)
+        let config = home.appending(path: link)
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"command":"agent-guard/guard.py"}"#.utf8).write(to: target)
+        try fm.createSymbolicLink(at: config, withDestinationURL: target)
+    }
+    await model.refresh(list: list.path, home: home)
     let rows = model.protections
+    expect(rows.contains { $0.contains("Codex、Codex API、Claude") && !$0.contains("Gemini") },
+           "共享 Hook 和个人配置链接必须显示，未知链接不能当接入")
     expect(rows.contains { $0.contains("claude") && $0.contains("00:00:01") }, "显示拒绝记录")
     expect(!rows.contains { $0.contains("observe") }, "观察不等于拦截")
     expect(rows.contains { $0.contains("agent-isolated") && $0.contains("未安装") }, "缺少入口不能报已安装")
