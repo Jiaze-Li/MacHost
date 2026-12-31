@@ -1,5 +1,5 @@
 TIMEOUT := $(if $(wildcard /usr/bin/timeout),/usr/bin/timeout,/opt/homebrew/bin/gtimeout)
-VIEW := Sources/ViewerInstall.swift .build/BatchScript.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
+VIEW := Sources/ResourcePage.swift Sources/ViewerInstall.swift .build/BatchScript.swift Sources/FileProtection.swift Sources/Overview.swift Sources/Processes.swift Sources/DiskPanel.swift Sources/SpaceAlerts.swift
 CORE := Sources/Host.swift Sources/Protection.swift Sources/Command.swift Sources/Reading.swift Sources/Control.swift Sources/SystemTool.swift Sources/MinuteHistory.swift
 BIN := .build/machost
 # All Swift binaries share the same deployment target across test, build and Tart.
@@ -32,9 +32,10 @@ sync:
 	$(MAKE) install
 
 # Keep the verifier in the signed binary. Never look up a script at runtime.
-.build/BatchScript.swift: Sources/spinlab.py Makefile
+.build/BatchScript.swift: Sources/spinlab.py Sources/resources.py Makefile
 	mkdir -p .build
 	/usr/bin/python3 -I -B -c 'import pathlib; print("enum BatchScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/spinlab.py").read_text() + "\n\"\"\"# }")' > $@
+	/usr/bin/python3 -I -B -c 'import pathlib; print("enum ResourceScript { static let code = #\"\"\"\n" + pathlib.Path("Sources/resources.py").read_text() + "\n\"\"\"# }")' >> $@
 
 test: .build/tests $(BIN) isolation .build/vm-guardian service
 	/bin/sh -n Runner/enable.sh

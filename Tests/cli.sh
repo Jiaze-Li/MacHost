@@ -58,3 +58,14 @@ for name in guard.py swift-shim; do
 done
 test "$(cat "$guard/paths.json")" = '{}'
 test ! -e "$fixture/.zshrc"
+
+# A signed viewer and scheduled checks use the same resource inventory.
+mkdir -p "$fixture/skills/one"
+echo "shared" > "$fixture/skills/one/SKILL.md"
+ln -s one "$fixture/skills/two"
+ln -s missing "$fixture/skills/stale"
+printf '{"roots":{"client":"%s/skills"}}' "$fixture" > "$fixture/policy.json"
+"$bin" skill-catalog "$fixture/policy.json" > "$fixture/report.json"
+/usr/bin/python3 -I -B -c 'import json,sys
+r=json.load(open(sys.argv[1]))
+assert r["definitions"]==2 and len(r["skills"])==2 and "dangling client/stale" in r["alerts"]' "$fixture/report.json"
