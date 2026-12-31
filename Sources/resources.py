@@ -277,14 +277,18 @@ def codex_list():
         proc.wait()
 
 
-def disabled(client, key, name, settings):
+def disabled(client, key, name, settings, policy):
     parts = key.split('/')
     if client == 'gemini':
+        if parts[0] not in policy.get('packages', {}) or len(parts) != 3:
+            return False
         return settings.get('plugins', {}).get(parts[1], {}).get('enabled') is False
     if client == 'claude':
-        if len(parts) == 5:
+        if parts[0] in policy.get('plugins', {}) and len(parts) == 5:
             plugin = parts[2] + '@' + parts[1]
             return settings.get('enabledPlugins', {}).get(plugin) is False
+        if parts[0] not in policy.get('roots', {}) and parts[0] not in policy.get('synced', {}):
+            return False
         return settings.get('skillOverrides', {}).get(name) == 'off'
     raise ValueError('unknown client')
 
@@ -313,7 +317,8 @@ def catalog(result, policy, evidence=None):
                                             source=item.get('source', 'unknown'), status='unknown'))
         row['entries'].append(key)
         client = clients.get(key.split('/')[0])
-        if client and disabled(client['kind'], key, row['name'], settings[client['settings']]):
+        if client and disabled(client['kind'], key, item.get('name', key.split('/')[-1]),
+                               settings[client['settings']], policy):
             inactive.add(key)
         if item['kind'] == 'dangling':
             row['status'] = 'dangling'

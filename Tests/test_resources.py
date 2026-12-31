@@ -79,6 +79,16 @@ class Inventory(unittest.TestCase):
         self.assertFalse(report['complete'])
         self.assertEqual(sorted(s['status'] for s in report['skills']), ['active','unmapped'])
 
+    def test_plugin_switch_does_not_disable_personal_alias(self):
+        source = self.install('example', 'body')
+        (self.entries / 'alias').symlink_to(source)
+        settings = self.root / 'settings'
+        settings.write_text('{"plugins":{"example":{"enabled":false},"alias":{"enabled":false}}}')
+        self.policy['clients'] = {'shared': {'kind':'gemini','settings':str(settings)}}
+        row = self.scan(catalog=True)['skills'][0]
+        self.assertEqual(row['status'], 'unknown')
+        self.assertEqual(row['disabled'], [])
+
     def test_retirement_preview_reuses_package_owner(self):
         package = self.root / 'plugins' / 'example' / 'skills' / 'extra'
         package.mkdir(parents=True)
