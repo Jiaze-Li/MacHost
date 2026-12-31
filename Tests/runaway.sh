@@ -5,6 +5,7 @@ case "$(/usr/sbin/sysctl -n hw.model)" in VirtualMac*) ;; *) exit 77 ;; esac
 test "$(/usr/bin/id -u)" != 0
 kit='/Volumes/My Shared Files/kit'
 test -f "$kit/acceptance"
+cd /
 db=/private/var/db/machost
 job=/Library/LaunchDaemons/local.machost.guardian.plist
 

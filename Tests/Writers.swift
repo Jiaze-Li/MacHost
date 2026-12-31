@@ -149,12 +149,19 @@ func expect(_ ok: Bool, _ message: String) { if !ok { print("FAIL · " + message
             child.arguments = ["-n", "-u", "nobody", "/bin/sh", "-c", script]
             child.standardInput = FileHandle.nullDevice
             try child.run()
-            usleep(500_000)
             return child
         }
         func pid(_ marker: String) -> Int32 {
-            let reply = SystemTool.run(["/usr/bin/pgrep", "-n", "-f", marker], timeout: 3)
-            return reply.flatMap { Int32(String(decoding: $0.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) } ?? -1
+            // sudo and a freshly booted guest can take a moment to start the target.
+            for _ in 0..<50 {
+                let reply = SystemTool.run(["/usr/bin/pgrep", "-n", "-f", marker], timeout: 3)
+                if let found = reply.flatMap({ Int32(String(decoding: $0.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }) {
+                    return found
+                }
+                usleep(100_000)
+            }
+            expect(false, "target never started: " + marker)
+            return -1
         }
         let first = try start("exec /bin/sleep 61.25")
         guard let target = ProcessIdentity(pid("^/bin/sleep 61.25")) else { expect(false, "root obtains a foreign identity"); return }
@@ -170,9 +177,9 @@ func expect(_ ok: Bool, _ message: String) { if !ok { print("FAIL · " + message
         second.waitUntilExit()
 
         // exec keeps the PID and must still invalidate the old identity.
-        let third = try start("/bin/sleep 1.5; exec /bin/sleep 62.5")
-        guard let shell = ProcessIdentity(pid("^/bin/sh -c /bin/sleep 1.5; exec")) else { expect(false, "shell identity"); return }
-        sleep(2)
+        let third = try start("/bin/sleep 6; exec /bin/sleep 62.5")
+        guard let shell = ProcessIdentity(pid("^/bin/sh -c /bin/sleep 6; exec")) else { expect(false, "shell identity"); return }
+        sleep(4)
         guard let image = ProcessIdentity(pid("^/bin/sleep 62.5")) else { expect(false, "new image"); return }
         expect(image.pid == shell.pid && image != shell, "exec keeps the PID, not the identity")
         expect(!ProcessIdentity.deliver(shell, SIGKILL) && image.running, "a signal for the old image is refused")
