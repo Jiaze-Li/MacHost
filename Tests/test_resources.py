@@ -14,8 +14,7 @@ class Inventory(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.entries = self.root / 'skills'
         self.entries.mkdir()
-        self.policy = dict(roots={'shared': str(self.entries)}, retired=['former'],
-                           tools={'former': {'runtime': str(self.root / 'old')}})
+        self.policy = dict(roots={'shared': str(self.entries)})
 
     def scan(self, previous=None, code=0, catalog=False, apply=False):
         path = self.root / 'policy.json'
@@ -54,7 +53,6 @@ class Inventory(unittest.TestCase):
         self.assertFalse(report['complete'])
 
     def test_same_body_is_not_enough_to_identify_a_copy(self):
-        self.policy['retired'] = []
         a = self.install('one', '---\nname: demo\n---\ncontent')
         b = self.install('two', '---\nname: demo\n---\ncontent')
         (self.entries / 'alias').symlink_to(a)
@@ -113,16 +111,7 @@ class Inventory(unittest.TestCase):
         self.policy['links'] = {'mine/../escape':['shared']}
         self.scan(apply=True, code=2)
 
-    def test_reappearance_is_scoped_to_an_entry_not_a_shared_name(self):
-        self.policy.update(retired=[], tools={}, absent=['shared/example'])
-        self.install('retained', '---\nname: example\n---\nnew')
-        baseline = self.scan(catalog=True)
-        self.assertEqual(baseline['alerts'], [])
-        self.install('example', 'old')
-        self.assertIn('retired entry shared/example', self.scan(baseline, catalog=True)['alerts'])
-
     def test_warm_scan_and_restart_read_only_changed_definitions(self):
-        self.policy['retired'] = []
         one = self.install('first', 'one') / 'SKILL.md'
         self.install('second', 'two')
         a = self.scan(catalog=True)
@@ -179,11 +168,9 @@ class Inventory(unittest.TestCase):
         settings = self.root / 'settings.json'
         settings.write_text('{"plugins":{"example":{"enabled":false}}}')
         self.policy.update(packages={'items': str(self.root / 'plugins')},
-                           clients={'items': {'kind':'gemini','settings':str(settings)}},
-                           keep=['necessary'])
+                           clients={'items': {'kind':'gemini','settings':str(settings)}})
         report = self.scan(catalog=True)
         self.assertEqual(report['skills'][0]['status'], 'disabled')
-        self.assertNotIn('proposal', report['skills'][0])
         settings.write_text('{"plugins":{}}')
         self.assertEqual(self.scan(report, catalog=True)['skills'][0]['status'], 'unknown')
         self.assertTrue((package/'SKILL.md').is_file())
@@ -220,37 +207,6 @@ class Inventory(unittest.TestCase):
         self.assertEqual(len(self.scan(shared)['changed']), 2)
         alias.unlink()
         self.assertEqual(len(self.scan(shared)['removed']), 1)
-
-    def test_retire_and_reappear(self):
-        self.install('caller', 'invoke `former`')
-        old = self.root / 'old'
-        old.mkdir()
-        before = self.scan()
-        self.assertIn('retired residue former/runtime', before['alerts'])
-        self.assertIn('reference former shared/caller:1', before['alerts'])
-        old.rmdir()
-        self.assertEqual(self.scan(before)['removed'], ['tool:former/runtime'])
-        old.mkdir()
-        self.assertIn('retired residue former/runtime', self.scan()['alerts'])
-        self.install('former', 'back')
-        self.assertIn('retired entry shared/former', self.scan()['alerts'])
-
-    def test_retirement_keeps_source_and_archive(self):
-        roles = self.policy['tools']['former']
-        for role in ('source', 'archive'):
-            roles[role] = str(self.root / role)
-        self.assertEqual(self.scan()['alerts'], ['missing former/archive', 'missing former/source'])
-        for role in ('source', 'archive'):
-            Path(roles[role]).mkdir()
-        self.assertFalse(self.scan()['alerts'])
-
-    def test_tool(self):
-        script = self.root / 'script'
-        script.write_text('exit 1')
-        self.policy['tools']['utility'] = {'launcher': str(script)}
-        first = self.scan()
-        script.write_text('exit 2')
-        self.assertEqual(self.scan(first)['changed'], ['tool:utility/launcher'])
 
     def test_unreadable_and_partial(self):
         (self.entries / 'gone').symlink_to('nowhere')

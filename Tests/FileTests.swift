@@ -49,7 +49,7 @@ import SwiftUI
     let skillDir = skillRoot.appending(path: "sample")
     try fm.createDirectory(at: skillDir, withIntermediateDirectories: true)
     try Data("test".utf8).write(to: skillDir.appending(path: "SKILL.md"))
-    let resources = ResourceModel(policy: inventory.path)
+    let resources = ResourceModel(policy: inventory.path, home: home.path)
     await resources.refresh()
     expect(!resources.warning.isEmpty && resources.report == nil, "配置缺失不能显示成功")
     try JSONSerialization.data(withJSONObject: ["roots": ["client": skillRoot.path]])
@@ -81,6 +81,7 @@ import SwiftUI
     try rendered.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/resources.png"))
     resources.stop()
+    try await testRetirePage(home: home.appending(path: "Person"))
     try Data("{".utf8).write(to: inventory, options: .atomic)
     let repaired = ResourceModel(policy: inventory.path)
     await repaired.refresh()
@@ -93,6 +94,43 @@ import SwiftUI
     }
     expect(repaired.rows.count == 2, "原子替换损坏配置后恢复，无需旧监听器")
     repaired.stop()
+}
+
+/// Plain files in a disposable home folder: list, wording, confirmation, zero, and a later return.
+@MainActor func testRetirePage(home: URL) async throws {
+    let fm = FileManager.default
+    func write(_ name: String, _ text: String) throws {
+        let file = home.appending(path: name)
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+    }
+    try write(".codex/skills/handoff/SKILL.md", "body")
+    try write(".claude/skills/planner/SKILL.md", "First run `handoff`.\nKeep.\n")
+    let policy = home.appending(path: "machost/resources.json")
+    try write("machost/resources.json", "{\"roots\":{\"codex\":\"\(home.path)/.codex/skills\"}}")
+    let page = ResourceModel(policy: policy.path, home: home.path)
+    await page.refresh(traces: true)
+    expect(page.users("handoff") == ["Codex"] && page.needs("planner") == ["handoff"], "现查谁在用和技能依赖")
+    expect(page.callers("handoff").map(\.skill) == ["planner"], "退役前能看到引用它的技能")
+    page.stop()
+    let model = RetireModel(name: "handoff", policy: policy.path, home: home.path)
+    await model.trace()
+    expect(model.plan?.bodies.count == 1 && model.lines == ["First run `handoff`."], "列出本体和要改写的引用")
+    expect(!model.ready, "引用没有改写时不能确认")
+    model.edits["First run `handoff`."] = ""
+    expect(model.ready, "改写后可以确认")
+    let sheet = NSHostingView(rootView: RetireSheet(model: model, close: {}).background(Color.white))
+    sheet.frame = CGRect(x: 0, y: 0, width: 780, height: 600)
+    sheet.layoutSubtreeIfNeeded()
+    let image = sheet.bitmapImageRepForCachingDisplay(in: sheet.bounds)!
+    sheet.cacheDisplay(in: sheet.bounds, to: image)
+    try image.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/retire.png"))
+    await model.confirm()
+    expect(model.plan?.state == "retired" && model.plan?.clean == true, "一次确认后本体和引用都是 0：" + model.warning)
+    try write(".codex/skills/handoff/SKILL.md", "back")
+    await page.refresh(traces: true)
+    expect(page.report?.retired?["handoff"]?.bodies == 1, "再次出现时能报出来")
+    page.stop()
 }
 
 func testViewerInstall() throws {
