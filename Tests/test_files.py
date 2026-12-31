@@ -99,6 +99,36 @@ class LocalFiles(unittest.TestCase):
         self.assertEqual(run(120, True)['best'], self.free)
         self.assertEqual(json.loads(gzip.decompress(previous.read_bytes()))['free'], 150 * 10**9)
 
+    def test_permission_changes(self):
+        def run(gb, *missing):
+            self.free = gb * 10**9
+            inv = self.inventory()
+            inv.skipped.update(missing)
+            files['scan'](self.state, inv, False)
+            return json.loads((self.state / 'files.json').read_text())
+
+        baseline = self.state / 'files-base.gz'
+        run(134, 'Library/Private')
+        partial = baseline.read_bytes()
+        # Even with the same number of failures, the paths can differ.
+        self.assertIsNone(run(135, 'Library/Other')['unattributed'])
+        self.assertEqual(baseline.read_bytes(), partial)
+        private = self.home / 'Library/Private'
+        private.mkdir()
+        (private / 'old').write_bytes(b'x' * 4096)
+        restored = run(127)
+        self.assertEqual(restored['time'], restored['start'])
+        self.assertEqual(restored['unattributed'], 0)
+        self.assertEqual(restored['growth'], [])
+        self.assertEqual(gzip.decompress((self.state / 'files-previous.gz').read_bytes()),
+                         gzip.decompress(partial))
+        full = baseline.read_bytes()
+        self.assertIsNone(run(145, 'Library/Other')['unattributed'])
+        self.assertEqual(baseline.read_bytes(), full)
+        later = run(126)
+        self.assertEqual(later['start'], restored['start'])
+        self.assertEqual(later['unattributed'], 10**9)
+
     def test_parent_remainder_and_existing_file(self):
         inv = self.inventory()
         inv.counts = {'Desktop/sub': 1, 'Desktop': 2, '': 2}

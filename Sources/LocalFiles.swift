@@ -28,8 +28,12 @@ struct FileReport: Decodable {
     let free, best, unattributed: Int64?
 
     var spaceSummary: String? {
-        guard let free, let best, let unattributed, best >= free, free >= 0 else { return nil }
+        guard let free, let best, best >= 0, free >= 0 else { return nil }
         func gb(_ value: Int64) -> String { String(format: "%.2f GB", Double(value) / 1e9) }
+        guard let unattributed else {
+            return "当前可用 \(gb(free))    读取范围与起点不同，暂不计算未归因空间"
+        }
+        guard best >= free else { return nil }
         return "最佳可用 \(gb(best))    当前可用 \(gb(free))    多占用 \(gb(best - free))    未归因 \(gb(unattributed))"
     }
 }
@@ -184,7 +188,7 @@ struct LocalFilesPage: View {
                 card("最近多了什么", "chart.line.uptrend.xyaxis") {
                     HStack {
                         if let r = report {
-                            Text("起点 \(stamp(r.start))   ·   每天 11:15 统计，可用空间创新高时更新起点").foregroundStyle(.secondary)
+                            Text("起点 \(stamp(r.start))   ·   每天 11:15 统计，恢复完整读取或同范围可用空间创新高时更新起点").foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button("设为新起点") { confirm = true }.disabled(scanning)
@@ -192,9 +196,13 @@ struct LocalFilesPage: View {
                     if let r = report {
                         if let summary = r.spaceSummary {
                             Text(summary).monospacedDigit()
-                            Text("按新增占用排序，最多 100 项。未归因是磁盘变化减去扫描范围内的净增长，可能为负。")
+                            Text("未归因 = 卷可用空间减少量 − 扫描范围内的净增长，可为负。下方按新增占用列出前 100 项。")
                                 .font(.caption).foregroundStyle(.secondary)
                         } else { Text("下次统计将建立空间基线").foregroundStyle(.secondary) }
+                        DisclosureGroup("统计范围与排除项") {
+                            Text("只统计主目录内同卷的本地普通文件，按分配块估算。跳过云盘和占位文件、钥匙串、邮件、信息、废纸篓、.ssh、.gnupg、.aws、LaunchServices 模板和 MacHost 状态目录。不跟随符号链接。")
+                            Text("未能读取只统计尝试读取时跳过的位置。主目录外的文件、快照和共享块也会影响卷可用空间。")
+                        }.font(.caption).foregroundStyle(.secondary)
                         findings(r.growth, "没有明显增长")
                     }
                 }
