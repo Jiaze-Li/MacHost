@@ -38,6 +38,7 @@ sync:
 
 test: .build/tests $(BIN) .build/archive-lock isolation .build/vm-guardian runaway service
 	/bin/sh -n Runner/enable.sh
+	$(TIMEOUT) -k 2 60 /bin/sh Tests/update.sh
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_runner.py
 	$(MAKE) test-copy
 	$(TIMEOUT) 15 /usr/bin/python3 -I -B Tests/test_spinlab.py
