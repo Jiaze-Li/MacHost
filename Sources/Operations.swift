@@ -27,8 +27,21 @@ struct Operations: Codable {
             ["脚本缺失", "解释器失效", "上次退出异常", "链接断开", "无执行权限"].contains { state.contains($0) }
         }
 
+        var disabled: Bool { state == "已禁用" || state.hasPrefix("已禁用 · ") }
+
+        var schedule: String? {
+            trigger?.components(separatedBy: "、").map { part in
+                let fields = part.split(separator: " ")
+                guard fields.count == 3, fields[0] == "每", fields[2] == "秒",
+                      let seconds = Int(fields[1]), seconds > 0 else { return part }
+                if seconds.isMultiple(of: 3600) { return "每 \(seconds / 3600) 小时" }
+                if seconds.isMultiple(of: 60) { return "每 \(seconds / 60) 分钟" }
+                return part
+            }.joined(separator: "、")
+        }
+
         func matches(_ search: String) -> Bool {
-            let fields = [title, state, detail, purpose, trigger, result].compactMap { $0 }
+            let fields = [title, state, detail, purpose, trigger, schedule, result].compactMap { $0 }
             let commands = actions?.map { $0.action.title } ?? []
             return search.isEmpty || (fields + commands).contains { $0.localizedCaseInsensitiveContains(search) }
         }
@@ -38,10 +51,38 @@ struct Operations: Codable {
     var version: Int?
     var changes: [String]?
 
+    struct Category: Identifiable {
+        let id: String
+        let name: String
+        let icon: String
+        let count: Int?
+    }
+
+    static let history = "近 7 天变化"
+
+    var shortcuts: [Category] {
+        [.init(id: "", name: "全部记录", icon: "tray.full", count: rows.count),
+         .init(id: "需要关注", name: "需要关注", icon: "exclamationmark.triangle", count: rows.filter(\.needsAttention).count),
+         .init(id: "已禁用", name: "已禁用", icon: "pause.circle", count: rows.filter(\.disabled).count),
+         .init(id: Self.history, name: Self.history, icon: "clock.arrow.circlepath", count: changes?.count)]
+    }
+
+    var sources: [Category] {
+        let order = ["用户启动项", "AI Hooks", "个人命令", "手动工具", "脚本正本", "脚本说明"]
+        let icons = ["用户启动项": "power", "AI Hooks": "bolt", "个人命令": "terminal",
+                     "手动工具": "wrench", "脚本正本": "doc.text", "脚本说明": "book"]
+        let grouped = Dictionary(grouping: rows, by: \.group)
+        return (order + Set(grouped.keys).subtracting(order).sorted()).compactMap { key in
+            guard let items = grouped[key] else { return nil }
+            return Category(id: key, name: key, icon: icons[key] ?? "folder", count: items.count)
+        }
+    }
+
     func visible(group: String, search: String, differences: Bool) -> [Row] {
         rows.filter { row in
-            (group.isEmpty || row.group == group || (group == "需要关注" && row.needsAttention)) && (!differences || row.state != "一致") &&
-            row.matches(search)
+            let selected = group.isEmpty || row.group == group ||
+                (group == "需要关注" && row.needsAttention) || (group == "已禁用" && row.disabled)
+            return selected && (!differences || row.state != "一致") && row.matches(search)
         }
     }
 
@@ -127,10 +168,130 @@ struct OperationsPage: View {
 extension OperationArea {
     var hint: String {
         switch self {
-        case .automation: "仅可管理已核实的个人启动项。停用和恢复下次登录生效，不影响当前会话。退出码不代表业务结果。"
+        case .automation: "展开记录查看详情。仅已核实的个人启动项可管理，退出码不代表业务结果。"
         case .development: "本地快照 · 分配量可能重叠，不能相加。仅核对本用户的占用，不执行清理。"
         case .migration: "先在原机导出，再到新机选择清单对比。仅核对定义，数据、授权和业务结果需另行验证。"
         }
+    }
+}
+
+private struct AutomationBrowser: View {
+    let report: Operations
+    @Binding var group: String
+    @Binding var search: String
+    let applying: Bool
+    let select: (String, String, Operations.Choice) -> Void
+
+    private func category(_ item: Operations.Category) -> some View {
+        let selected = group == item.id
+        return Button {
+            group = item.id
+            search = ""
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: item.icon).frame(width: 17)
+                    .foregroundStyle(selected ? Color.white : Color.accentColor)
+                Text(item.name)
+                Spacer()
+                Text(item.count.map(String.init) ?? "—").monospacedDigit()
+                    .foregroundStyle(selected ? Color.white : item.id == "需要关注" && (item.count ?? 0) > 0 ? Color.orange : Color.secondary)
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(selected ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(report.shortcuts) { category($0) }
+                    Divider().padding(.vertical, 7)
+                    Text("按来源").font(.caption.bold()).foregroundStyle(.secondary).padding(.leading, 10)
+                    ForEach(report.sources) { category($0) }
+                }.padding(7)
+            }
+            .frame(width: 184)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+            if group == Operations.history {
+                history
+            } else {
+                inventory
+            }
+        }
+    }
+
+    @ViewBuilder private var history: some View {
+        if let changes = report.changes {
+            let events = changes.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
+            if events.isEmpty {
+                ContentUnavailableView(search.isEmpty ? "近 7 天未记录到入口变化" : "没有匹配的变化",
+                                       systemImage: "clock.arrow.circlepath",
+                                       description: Text("从首次完整检查开始记录新增、变更和消失的入口。"))
+            } else {
+                List(events.indices, id: \.self) { index in
+                    Text(events[index]).textSelection(.enabled).padding(.vertical, 5)
+                }.listStyle(.plain)
+            }
+        } else {
+            ContentUnavailableView("变更记录不可用", systemImage: "clock.badge.exclamationmark")
+        }
+    }
+
+    @ViewBuilder private var inventory: some View {
+        let rows = report.visible(group: group, search: search, differences: false)
+        if rows.isEmpty {
+            let quiet = search.isEmpty && group == "需要关注" && report.warnings.isEmpty
+            ContentUnavailableView(quiet ? "未发现需要关注的记录" : "没有匹配记录",
+                                   systemImage: quiet ? "checkmark.circle" : "magnifyingglass")
+        } else {
+            List(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                DisclosureGroup {
+                    Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                        .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 5)
+                    if let label = row.label, let choices = row.actions {
+                        HStack {
+                            ForEach(choices, id: \.action) { choice in
+                                Button(choice.action.title + "…") { select(row.title, label, choice) }
+                                    .buttonStyle(.bordered).disabled(applying)
+                            }
+                            Text("停用和恢复下次登录生效，当前会话不变").font(.caption).foregroundStyle(.secondary)
+                        }.padding(.bottom, 6)
+                    }
+                } label: {
+                    summary(row)
+                }
+                .id([row.group, row.title, row.label ?? "", row.detail])
+            }.listStyle(.plain).id(group)
+        }
+    }
+
+    private func summary(_ row: Operations.Row) -> some View {
+        let purpose = row.purpose.map { $0.hasSuffix("。") ? String($0.dropLast()) : $0 }
+        let subtitle = [purpose, row.schedule].compactMap { $0 }.joined(separator: " · ")
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(row.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                    if group != row.group {
+                        Text(row.group).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                if !subtitle.isEmpty {
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                if let result = row.result, !result.hasSuffix("待核实") {
+                    Text(result).font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Text(row.state).font(.callout.weight(.medium))
+                .foregroundStyle(row.needsAttention ? Color.orange : row.state == "运行中" ? Color.green : Color.secondary)
+                .multilineTextAlignment(.trailing).frame(maxWidth: 134, alignment: .trailing)
+        }.padding(.vertical, 5)
     }
 }
 
@@ -166,7 +327,7 @@ private struct OperationsList: View {
         latestLoad = request
         busy = true
         notice = ""
-        if !automatic {
+        if !automatic && area != .automation {
             report = nil
             group = ""
             search = ""
@@ -174,6 +335,10 @@ private struct OperationsList: View {
         let source = area, file = baseline
         let result = await Task.detached(priority: .utility) { try? source.load(baseline: file, recordChanges: source == .automation) }.value
         guard !Task.isCancelled, latestLoad == request else { return }
+        if area == .automation, let result, !group.isEmpty,
+           !(result.sources + result.shortcuts).contains(where: { $0.id == group }) {
+            group = ""
+        }
         report = result
         compared = file?.lastPathComponent
         differences = file != nil
@@ -212,8 +377,22 @@ private struct OperationsList: View {
 
     private var commands: some View {
         HStack {
-            Text(compared.map { "对比 · " + $0 } ?? area.rawValue).font(.title2.bold()).lineLimit(1)
+            if area == .automation {
+                Text(group.isEmpty ? "全部记录" : group).font(.title2.bold())
+                if let report {
+                    let count = report.visible(group: group, search: search, differences: false).count
+                    if group != Operations.history {
+                        Text("\(count) 条").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+            } else {
+                Text(compared.map { "对比 · " + $0 } ?? area.rawValue).font(.title2.bold()).lineLimit(1)
+            }
             Spacer()
+            if area == .automation {
+                TextField(group == Operations.history ? "搜索变化" : "搜索名称、用途、路径或状态", text: $search)
+                    .textFieldStyle(.roundedBorder).frame(width: 270)
+            }
             if busy { ProgressView().controlSize(.small) }
             if area == .migration {
                 if let report, report.version == 1 {
@@ -226,83 +405,61 @@ private struct OperationsList: View {
                 }
             }
             Button(compared == nil ? "刷新" : "返回本机清单", systemImage: "arrow.clockwise") { reload() }
-                .keyboardShortcut("r")
-        }.disabled(busy || applying)
+                .keyboardShortcut("r").disabled(busy)
+        }.disabled((area != .automation && busy) || applying)
+    }
+
+    private func otherRows(_ report: Operations) -> some View {
+        let rows = report.visible(group: group, search: search, differences: differences)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker("分组", selection: $group) {
+                    Text("全部分组").tag("")
+                    ForEach(Set(report.rows.map(\.group)).sorted(), id: \.self) { Text($0).tag($0) }
+                }.labelsHidden().frame(width: 185)
+                if compared != nil { Toggle("隐藏一致项", isOn: $differences) }
+                Text("\(rows.count) / \(report.rows.count)").monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                TextField("搜索名称、路径或状态", text: $search).textFieldStyle(.roundedBorder).frame(width: 290)
+            }
+            if rows.isEmpty {
+                ContentUnavailableView("没有匹配记录", systemImage: "tray")
+            } else {
+                List(rows.indices, id: \.self) { i in
+                    let row = rows[i]
+                    HStack(alignment: .top, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(row.group).font(.caption).foregroundStyle(.secondary)
+                            Text(row.title).font(.headline)
+                            Text(row.detail).font(.callout).foregroundStyle(.secondary)
+                        }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .trailing, spacing: 6) {
+                            if let bytes = row.bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.headline) }
+                            Text(row.state).foregroundStyle(["待核实", "本机未见", "有变化", "占用未知"].contains(row.state) ? Color.orange : Color.secondary)
+                        }
+                    }.padding(.vertical, 6)
+                }.listStyle(.inset(alternatesRowBackgrounds: true))
+            }
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             commands
-            Text(area.hint).foregroundStyle(.secondary)
+            if area != .automation { Text(area.hint).foregroundStyle(.secondary) }
             if !notice.isEmpty { Text(notice).fontWeight(.medium).textSelection(.enabled) }
             if let report {
                 if !report.warnings.isEmpty {
                     ScrollView { Text(report.warnings.joined(separator: " · ")).foregroundStyle(.orange) }
                         .frame(maxHeight: 48)
                 }
-                if area == .automation, let changes = report.changes, !changes.isEmpty {
-                    DisclosureGroup("最近 7 天的入口变化 · " + String(changes.count)) {
-                        ScrollView {
-                            Text(changes.joined(separator: "\n")).textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(maxHeight: 106)
+                if area == .automation {
+                    AutomationBrowser(report: report, group: $group, search: $search, applying: busy || applying) {
+                        pending = Pending(title: $0, label: $1, choice: $2)
                     }
-                }
-                let rows = report.visible(group: group, search: search, differences: differences)
-                HStack {
-                    Picker("分组", selection: $group) {
-                        Text("全部分组").tag("")
-                        if area == .automation {
-                            Text("需要关注").tag("需要关注")
-                        }
-                        ForEach(Set(report.rows.map(\.group)).sorted(), id: \.self) { Text($0).tag($0) }
-                    }.labelsHidden().frame(width: 185)
-                    if compared != nil { Toggle("隐藏一致项", isOn: $differences) }
-                    Text("\(rows.count) / \(report.rows.count)").monospacedDigit().foregroundStyle(.secondary)
-                    if area == .automation {
-                        let count = report.rows.filter(\.needsAttention).count
-                        if count > 0 {
-                            Button("需要关注 · " + String(count)) { group = "需要关注"; search = "" }
-                                .tint(.orange)
-                        }
-                    }
-                    Spacer()
-                    TextField(area == .automation ? "搜索名称、用途、运行方式、状态或结果" : "搜索名称、路径或状态", text: $search).textFieldStyle(.roundedBorder).frame(width: 290)
-                }
-                if rows.isEmpty {
-                    ContentUnavailableView("没有匹配记录", systemImage: "tray")
+                    Text(area.hint).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    List(rows.indices, id: \.self) { i in
-                        let row = rows[i]
-                        HStack(alignment: .top, spacing: 16) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(row.group).font(.caption).foregroundStyle(.secondary)
-                                Text(row.title).font(.headline)
-                                if area == .automation {
-                                    if let purpose = row.purpose { Text(purpose).font(.callout) }
-                                    Text((row.trigger ?? "运行方式待核实") + " · " + (row.result ?? "运行结果待核实"))
-                                        .font(.callout).foregroundStyle(.secondary)
-                                    DisclosureGroup("查看详情") {
-                                        Text(row.detail).font(.callout).foregroundStyle(.secondary)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                    }.id(row.detail)
-                                } else {
-                                    Text(row.detail).font(.callout).foregroundStyle(.secondary)
-                                }
-                            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                            VStack(alignment: .trailing, spacing: 6) {
-                                if let bytes = row.bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.headline) }
-                                Text(row.state).foregroundStyle(["待核实", "本机未见", "有变化", "占用未知"].contains(row.state) ? Color.orange : Color.secondary)
-                                if area == .automation, let label = row.label, let actions = row.actions {
-                                    ForEach(actions, id: \.action) { choice in
-                                        Button(choice.action.title + "…") {
-                                            pending = Pending(title: row.title, label: label, choice: choice)
-                                        }.buttonStyle(.bordered).disabled(busy || applying)
-                                    }
-                                }
-                            }
-                        }.padding(.vertical, 6)
-                    }.listStyle(.inset(alternatesRowBackgrounds: true))
+                    otherRows(report)
                 }
             }
             Spacer(minLength: 0)
