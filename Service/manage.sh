@@ -44,6 +44,7 @@ case "$1" in
         ;;
 esac
 # A heartbeat written after the given second, and a healthy protection report.
+# The guardian writes at least every 5 seconds or so; 20 tries cover several writes.
 healthy() {
     for i in $(seq 1 20); do
         if test "$(stat -f %m "$db/heartbeat" 2>/dev/null || echo 0)" -gt "$1" &&
@@ -82,7 +83,9 @@ elif test "$1" != install; then
 fi
 test ! -e "$HOME/.machost-busy" || { echo 'Unverified work remains.' >&2; exit 75; }
 if test "$1" = update; then
+    # With only guardian.next left, the installed program was never touched and undo just removes that file.
     if test -e "$db/guardian.old" || test -e "$db/guardian.next"; then echo 'Clearing an interrupted update.'; undo; fi
+    test ! -e "$db/guardian.old" || exit 75
     if test "$(digest "$db/guardian" "$job")" = "$2"; then echo 'This version is already installed.'; exit 0; fi
     test ! -e "$db/incident" && test ! -L "$db/incident" || exit 75
     .build/machost clearance

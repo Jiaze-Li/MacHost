@@ -79,6 +79,8 @@ reset new; cp "$db/job.plist" "$job.x"; echo '<!-- -->' >> "$job.x"; mv "$job.x"
 reset broken; touch "$top/stuck"
 if update; then echo 'FAIL stuck return accepted'; exit 1; fi
 test "$(cat "$db/guardian.old")" = old || { echo 'FAIL old version lost'; exit 1; }
+if update; then echo 'FAIL an unproven version was reported as installed'; exit 1; fi
+test "$(cat "$db/guardian.old")" = old || { echo 'FAIL old version lost on the next run'; exit 1; }
 rm "$top/stuck"; refuse 'next run after a stuck return'
 echo 'PASS update: success, refusals and return to the old version leave no extra file'
 else
