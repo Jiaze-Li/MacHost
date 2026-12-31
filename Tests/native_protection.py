@@ -71,6 +71,9 @@ def run(mode, archive=None):
             archive = work / "archive"
             archive.mkdir()
             (archive / "sample").write_bytes(b"sample")
+        status = subprocess.run([".build/machost", "file-protection", str(archive)], timeout=10)
+        if status.returncode != (0 if mode == "native" else 75):
+            raise RuntimeError("unexpected native file protection status")
         prefix = []
         if mode == "sandbox":
             guard.HERE = work

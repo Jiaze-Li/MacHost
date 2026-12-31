@@ -1,7 +1,96 @@
 import SwiftUI
 
 enum FileSource: String, CaseIterable {
-    case data = "数据 · data", config = "配置 · config", remove = "删除提醒 · remove", watch = "我的关注"
+    case primary = "一级 · 科研数据", recovery = "二级 · 备份", rules = "二级 · 科研规则", watch = "我的关注"
+}
+
+enum NativeSeal: String {
+    case verified = "已封存", open = "未封存", unknown = "未核验"
+
+    // Only descend through root-controlled local directories. Never open file contents.
+    static func inspect(_ path: String) -> Self {
+        guard path.hasPrefix("/"), !path.hasSuffix("/"), !path.contains("//"), !path.contains("\0"),
+              !path.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return .unknown }
+        var budget = 50000
+        func check(_ name: String, ancestor: Bool, device: dev_t? = nil, depth: Int = 0) -> Self {
+            budget -= 1
+            var info = stat()
+            guard budget >= 0, depth < 128, lstat(name, &info) == 0,
+                  info.st_flags & 0x40000000 == 0, device == nil || device == info.st_dev else { return .unknown }
+            let directory = info.st_mode & S_IFMT == S_IFDIR
+            guard directory || (!ancestor && info.st_mode & S_IFMT == S_IFREG && info.st_nlink == 1)
+                else { return .unknown }
+            guard info.st_uid == 0 else { return .open }
+            let sticky = ancestor && info.st_mode & S_ISVTX != 0
+            guard sticky || info.st_mode & (directory ? 0o022 : 0o222) == 0 else { return .open }
+            if let acl = acl_get_link_np(name, ACL_TYPE_EXTENDED) {
+                acl_free(UnsafeMutableRawPointer(acl))
+                return .unknown
+            }
+            guard errno == ENOENT else { return .unknown }
+            if !sticky {
+                if access(name, W_OK) == 0 { return .open }
+                guard errno == EACCES || errno == EROFS || errno == EPERM else { return .unknown }
+            }
+            if !ancestor && directory {
+                guard let handle = opendir(name) else { return .unknown }
+                defer { closedir(handle) }
+                while true {
+                    errno = 0
+                    guard let child = readdir(handle) else {
+                        if errno != 0 { return .unknown }
+                        break
+                    }
+                    let length = Int(child.pointee.d_namlen)
+                    let leaf = withUnsafeBytes(of: child.pointee.d_name) {
+                        String(bytes: $0.prefix(length), encoding: .utf8)
+                    }
+                    guard let leaf else { return .unknown }
+                    if leaf == "." || leaf == ".." { continue }
+                    let result = check(name + "/" + leaf, ancestor: false, device: info.st_dev, depth: depth + 1)
+                    if result != .verified { return result }
+                }
+            }
+            var after = stat()
+            guard lstat(name, &after) == 0, info.st_dev == after.st_dev, info.st_ino == after.st_ino,
+                  info.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec,
+                  info.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec else { return .unknown }
+            return .verified
+        }
+        var parent = "/"
+        for part in path.split(separator: "/").dropLast() {
+            let result = check(parent, ancestor: true)
+            if result != .verified { return result }
+            parent = (parent as NSString).appendingPathComponent(String(part))
+        }
+        let anchor = check(parent, ancestor: true)
+        guard anchor == .verified else { return anchor }
+        var target = stat()
+        guard lstat(path, &target) == 0, target.st_mode & S_IFMT != S_IFLNK,
+              (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeIsLocalKey]))?.volumeIsLocal == true
+            else { return .unknown }
+        return check(path, ancestor: false)
+    }
+}
+
+struct FileCoverage {
+    let passed: Int
+    let total: Int
+    let unknown: Int
+    init(_ rows: [FileEntry]) {
+        let targets = rows.filter { $0.source != .watch }
+        total = targets.count
+        passed = targets.filter { $0.seal == .verified }.count
+        unknown = targets.filter { $0.seal == .unknown }.count
+    }
+    var enabled: Bool { total > 0 && passed == total }
+    var title: String {
+        if enabled { return "已启用" }
+        if unknown == total { return "未核验" }
+        if passed > 0 { return "部分启用" }
+        return unknown > 0 ? "未全部核实" : "未启用"
+    }
+    var label: String { "文件保护 · " + title + (total > 0 ? "（\(passed)/\(total)）" : "") }
 }
 
 struct FileEntry: Identifiable {
@@ -9,6 +98,17 @@ struct FileEntry: Identifiable {
     let source: FileSource
     var id: String { source.rawValue + path }
     var accessLabel = "未核验"
+
+    var seal = NativeSeal.unknown
+
+    func inspected() -> FileEntry {
+        var result = self
+        result.accessLabel = Self.permission(path)
+        if source != .watch && ["可写", "写入受限"].contains(result.accessLabel) {
+            result.seal = NativeSeal.inspect(path)
+        }
+        return result
+    }
 
     func matches(_ query: String, _ filter: FileSource?) -> Bool {
         (filter == nil || source == filter) && (query.isEmpty || path.localizedCaseInsensitiveContains(query))
@@ -23,23 +123,24 @@ struct FileEntry: Identifiable {
 }
 
 struct FilePolicy: Decodable {
-    let data, config, remove: [String]
+    let primary, recovery, rules: [String]
 
     func entries(home: String) throws -> [FileEntry] {
         var rows = [FileEntry]()
-        for (source, paths) in [(FileSource.data, data), (.config, config), (.remove, remove)] {
-            var seen = Set<String>()
+        var seen = Set<String>()
+        for (source, paths) in [(FileSource.primary, primary), (.recovery, recovery), (.rules, rules)] {
             for path in paths {
                 let absolute = path.hasPrefix("~/") ? home + path.dropFirst() : path
                 guard absolute.hasPrefix("/"), !absolute.contains("\0") else { throw CocoaError(.fileReadCorruptFile) }
                 if seen.insert(absolute).inserted { rows.append(FileEntry(path: absolute, source: source)) }
             }
         }
+        guard !rows.isEmpty, rows.count <= 128 else { throw CocoaError(.fileReadCorruptFile) }
         return rows
     }
 
     static func load(home: String) throws -> [FileEntry] {
-        let fd = open(home + "/dotfiles/data-guard/paths.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+        let fd = open(home + "/Library/Application Support/MacHost/file-protection.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
         guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
@@ -146,12 +247,11 @@ enum ArchiveCheck {
         checkedAt = nil
         let result = await Task.detached(priority: .utility) { [watched] in
             func read(_ rows: [FileEntry]) -> [FileEntry] {
-                rows.map { FileEntry(path: $0.path, source: $0.source,
-                                     accessLabel: inspect ? FileEntry.permission($0.path) : "未核验") }
+                rows.map { inspect ? $0.inspected() : FileEntry(path: $0.path, source: $0.source) }
             }
             return (try? read(FilePolicy.load(home: home)), read(watched))
         }.value
-        issue = result.0 == nil ? "无法读取规则，请检查 ~/dotfiles/data-guard/paths.json 的格式与访问权限。" : nil
+        issue = result.0 == nil ? "无法读取规则，请检查 ~/Library/Application Support/MacHost/file-protection.json 的格式与访问权限。" : nil
         rules = result.0 ?? []
         watched = result.1
         checkedAt = inspect ? Date() : nil
@@ -179,7 +279,7 @@ struct FileProtectionPage: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("文件保护", systemImage: "lock.doc").font(.title2.bold())
-                Text("规则 \(model.rules.count)  ·  关注 \(model.watched.count)").foregroundStyle(.secondary)
+                Text("重点路径 \(model.rules.count)  ·  关注 \(model.watched.count)").foregroundStyle(.secondary)
                 Spacer()
                 if let date = model.checkedAt {
                     Text(date, style: .time).foregroundStyle(.secondary)
@@ -199,8 +299,8 @@ struct FileProtectionPage: View {
                     }
                 }.buttonStyle(.borderedProminent)
             }.disabled(model.checking)
-            Text("data-guard 静态清单仅表示规则意图，删除提醒仅针对部分命令。关注只记录路径，不改变权限。")
-            Text("写权限仅反映检查时 MacHost 的访问能力，不能证明其他客户端受限、无法删除或一定触发 Touch ID。")
+            FileProtectionBadge(model: model)
+            Text("按系统封存权限统计，关注项除外。可写性仅指 MacHost，未验证 AI 沙箱或 Touch ID。")
                 .foregroundStyle(.secondary)
             if let issue = model.issue { Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
             HStack {
@@ -243,7 +343,12 @@ struct FileProtectionRow: View {
                     .truncationMode(.middle).textSelection(.enabled).help(entry.path)
             }
             Spacer()
-            Text(entry.accessLabel).foregroundStyle(entry.accessLabel == "可写" ? Color.orange : Color.secondary)
+            VStack(alignment: .trailing, spacing: 3) {
+                if entry.source != .watch {
+                    Text(entry.seal.rawValue).foregroundStyle(entry.seal == .verified ? Color.green : .orange)
+                }
+                Text(entry.accessLabel).font(.caption).foregroundStyle(.secondary)
+            }
             Button("在 Finder 显示", systemImage: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: entry.path)])
             }.labelStyle(.iconOnly).help("在 Finder 显示")
@@ -303,5 +408,17 @@ private struct ArchivePanel: View {
                 Text(model.result).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(6)
         }
+    }
+}
+
+struct FileProtectionBadge: View {
+    @ObservedObject var model: FileProtectionModel
+
+    var body: some View {
+        let coverage = FileCoverage(model.rules)
+        let enabled = !model.checking && coverage.enabled
+        Label(model.checking ? "文件保护 · 检查中…" : coverage.label,
+              systemImage: enabled ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
+            .font(.title2.bold()).foregroundStyle(enabled ? Color.green : .orange)
     }
 }
