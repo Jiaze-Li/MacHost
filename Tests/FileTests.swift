@@ -68,6 +68,14 @@ import SwiftUI
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
 
+    let dragWindow = DesktopCardWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 356, height: 360),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    expect(dragWindow.canBecomeKey && dragWindow.canBecomeMain, "桌面小卡片窗口应可成为 Key 窗口以支持拖动")
+
     let card = DesktopCardView(
         status: DiskStatus(title: "已启用", detail: "允许受控任务启动", free: 142_800_000_000, verified: true, caution: false),
         overview: nil,

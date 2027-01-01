@@ -140,9 +140,31 @@ struct Dashboard: View {
                 Task { await model.refresh(); await files.refresh(); await resources.refresh() }
             },
             onOpen: { target in
-                nav.section = target
+                switch target {
+                case .home:
+                    nav.section = .home
+                case .protection:
+                    nav.section = .protection
+                case .automation:
+                    nav.automationTab = .inventory
+                    nav.section = .automation
+                case .storageLocations:
+                    nav.storageTab = .locations
+                    nav.section = .storage
+                case .storageGrowth:
+                    nav.storageTab = .growth
+                    nav.section = .storage
+                case .skillsIssues:
+                    resources.query = ""
+                    resources.clientFilter = .all
+                    resources.filter = .issues
+                    nav.section = .skills
+                }
                 NSApp.activate(ignoringOtherApps: true)
-                NSApp.windows.first { $0.title == "MacHost" }?.makeKeyAndOrderFront(nil)
+                if let main = NSApp.windows.first(where: { $0.title == "MacHost" }) {
+                    if main.isMiniaturized { main.deminiaturize(nil) }
+                    main.makeKeyAndOrderFront(nil)
+                }
             },
             onToggleLayer: {
                 cardController.controller.toggleLayer()
@@ -207,6 +229,15 @@ struct Dashboard: View {
                     await model.refresh()
                     syncDesktopCard()
                 }
+            }
+        }
+        .task(id: phase == .active || nav.showDesktopCard) {
+            guard phase == .active || nav.showDesktopCard else { return }
+            while !Task.isCancelled {
+                summary = await Task.detached(priority: .utility) { HomeSummary() }.value
+                await files.refresh()
+                syncDesktopCard()
+                do { try await Task.sleep(for: .seconds(60)) } catch { break }
             }
         }
         .onChange(of: phase) {

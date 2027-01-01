@@ -210,6 +210,8 @@ struct LocalFilesPage: View {
                                     } else {
                                         Text("下次统计将建立空间基线").foregroundStyle(.secondary)
                                     }
+                                    Text("基线保存在本机 Application Support，不会随重装丢失；可用空间创新高或恢复完整读取时自动更新。")
+                                        .font(.caption).foregroundStyle(.secondary)
                                     DisclosureGroup("统计范围与排除项") {
                                         Text("只统计主目录内同卷的本地普通文件，按分配块估算。跳过云盘和占位文件、钥匙串、邮件、信息、废纸篓、.ssh、.gnupg、.aws、LaunchServices 模板和 MacHost 状态目录。不跟随符号链接。")
                                         Text("未能读取只统计尝试读取时跳过的位置。主目录外的文件、快照和共享块也会影响卷可用空间。")
