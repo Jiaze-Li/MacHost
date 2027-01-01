@@ -257,18 +257,23 @@ struct FileProtectionPage: View {
             } else {
                 VStack(spacing: 0) {
                     ForEach(Array(model.folders.enumerated()), id: \.element.id) { index, folder in
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(folder.path)
-                                .font(.callout.monospaced())
-                                .textSelection(.enabled)
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 12) {
+                                Text(folder.path)
+                                    .font(.callout.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                Spacer()
                                 Text("已锁 \(folder.report.locked) 项")
                                     .font(.caption.weight(.medium).monospacedDigit())
-                                Text(folder.report.summary)
-                                    .font(.caption)
-                                    .foregroundStyle(folder.report.complete ? Color.secondary : Tone.caution.foreground)
+                                    .foregroundStyle(.secondary)
                             }
+                            Text(folder.report.summary)
+                                .font(.caption)
+                                .foregroundStyle(folder.report.complete ? Color.secondary : Tone.caution.foreground)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.vertical, 8)
                         if index < model.folders.count - 1 { Divider() }
