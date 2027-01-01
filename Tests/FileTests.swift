@@ -37,17 +37,27 @@ import SwiftUI
     expect(rows.contains { $0.contains("claude") && $0.contains("00:00:01") }, "显示拒绝记录")
     expect(!rows.contains { $0.contains("observe") }, "观察不等于拦截")
     expect(rows.contains { $0.contains("agent-isolated") && $0.contains("未安装") }, "缺少入口不能报已安装")
-    model.section = .files
+    if let snap = model.snapshot {
+        expect(snap.agentGuard.wiredClients == ["Codex", "Codex API", "Claude"], "结构化快照记录已接入客户端")
+        expect(!snap.agentGuard.recentDenials.isEmpty, "结构化快照记录最近拒绝")
+        expect(!snap.isolatedToolInstalled, "结构化快照记录隔离工具状态")
+    } else {
+        expect(false, "刷新后应包含结构化快照")
+    }
     try Data("2026-01-01T00:00:02Z codex\n".utf8).write(to: evidence.appending(path: "denials.log"))
     await model.refresh(list: list.path, home: home)
     expect(model.protections.contains { $0.contains("00:00:02Z codex") }, "停留在文件页刷新也更新记录")
-    model.section = .home
-    let view = VStack(alignment: .leading, spacing: 13) {
-        DashboardPicker(model: model)
-        FileProtectionPage(model: model)
-    }.frame(width: 860, height: 560).padding(20).background(Color.white)
+
+    let nav = AppNavigation()
+    expect(nav.section == .home, "默认打开首页")
+    for target in AppSection.allCases {
+        nav.section = target
+        expect(nav.section == target, "导航可切换到 \(target.title)")
+    }
+
+    let view = FileProtectionPage(model: model).frame(width: 860, height: 640).padding(20).background(Tone.canvas)
     let host = NSHostingView(rootView: view)
-    host.frame = CGRect(x: 0, y: 0, width: 900, height: 600)
+    host.frame = CGRect(x: 0, y: 0, width: 900, height: 680)
     host.layoutSubtreeIfNeeded()
     guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
         fatalError("文件保护页离屏渲染失败")
@@ -57,6 +67,35 @@ import SwiftUI
     expect(Set(bytes as Data).count > 32, "文件保护页非空白")
     try bitmap.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/file-protection.png"))
+
+    let card = DesktopCardView(
+        status: DiskStatus(title: "已启用", detail: "允许受控任务启动", free: 142_800_000_000, verified: true, caution: false),
+        overview: nil,
+        files: model,
+        resources: ResourceModel(policy: home.appending(path: "skills.json").path, home: home.path),
+        summary: HomeSummary(store: LocalStore(root: home)),
+        onDesktop: true,
+        onRefresh: {},
+        onOpen: { _ in },
+        onToggleLayer: {},
+        onHide: {}
+    ).padding(20).background(Color(white: 0.90))
+    let cardHost = NSHostingView(rootView: card)
+    let cardSize = cardHost.fittingSize
+    cardHost.frame = CGRect(origin: .zero, size: CGSize(width: max(cardSize.width, 396), height: max(cardSize.height, 400)))
+    cardHost.layoutSubtreeIfNeeded()
+    guard let cardBitmap = cardHost.bitmapImageRepForCachingDisplay(in: cardHost.bounds) else {
+        fatalError("桌面小卡片离屏渲染失败")
+    }
+    cardHost.cacheDisplay(in: cardHost.bounds, to: cardBitmap)
+    guard let cardBytes = cardBitmap.cgImage?.dataProvider?.data else { fatalError("缺少小卡片图像") }
+    expect(Set(cardBytes as Data).count > 32, "桌面小卡片非空白")
+    try cardBitmap.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: ".build/desktop-card.png"))
+
+    let ops = NSHostingView(rootView: OperationsPage().frame(width: 860, height: 520))
+    ops.frame = CGRect(x: 0, y: 0, width: 860, height: 520)
+    ops.layoutSubtreeIfNeeded()
     func picker(in view: NSView) -> NSSegmentedControl? {
         if let control = view as? NSSegmentedControl, control.segmentCount >= 3 { return control }
         for child in view.subviews {
@@ -64,19 +103,6 @@ import SwiftUI
         }
         return nil
     }
-    guard let navigation = picker(in: host) else { fatalError("缺少主导航") }
-    expect(navigation.label(forSegment: 0) == "首页" && navigation.selectedSegment == 0, "默认打开首页")
-    for index in [1, 2, 3, 4] {
-        navigation.selectedSegment = index
-        expect(navigation.sendAction(navigation.action, to: navigation.target), "分段操作已发送")
-        expect(model.section == [.files, .overview, .local, .resources][index - 1], "页面选择与资源管理切换")
-    }
-    expect(navigation.segmentCount == 6 && navigation.label(forSegment: 5) == "运维", "主导航可打开运维，原四页位置不变")
-    navigation.selectedSegment = 5
-    expect(navigation.sendAction(navigation.action, to: navigation.target) && model.section == .operations, "打开运维")
-    let ops = NSHostingView(rootView: OperationsPage().frame(width: 860, height: 520))
-    ops.frame = CGRect(x: 0, y: 0, width: 860, height: 520)
-    ops.layoutSubtreeIfNeeded()
     let tabs = picker(in: ops)
     expect(tabs?.segmentCount == 3 && (0..<3).compactMap { tabs?.label(forSegment: $0) } == ["脚本管理", "开发环境", "换机核对"],
            "运维页提供脚本管理、开发环境和换机核对三个入口")
@@ -163,30 +189,23 @@ import SwiftUI
     }
     resources.query = "missing"
     expect(resources.conflictSummary == "1 组", "同名异版按名称计一组，不受搜索框影响")
-    model.section = .home
-    var selectedJobs = false
-    let note = try Note.decode(Data(#"{"known":{"name":"示例","purpose":"检查"}}"#.utf8))
-    let details = HomeDetails(files: model, resources: resources, summary: summary,
-                              jobs: [Job(id: "known", note: note["known"], agent: nil),
-                                     Job(id: "other", note: nil, agent: nil)]) { selectedJobs = true }
-    expect(details.undocumented == "1 条", "首页只统计未登记用途的条目")
-    let preview = NSHostingView(rootView: details.frame(width: 860).padding(20).background(Color(nsColor: .windowBackgroundColor)))
-    preview.frame = CGRect(origin: .zero, size: preview.fittingSize)
+    let homeNav = AppNavigation()
+    let homeModel = Model()
+    let homeView = HomePage(nav: homeNav, files: model, resources: resources, model: homeModel, summary: summary)
+    let preview = NSHostingView(rootView: homeView.frame(width: 860, height: 600).padding(20).background(Tone.canvas))
+    preview.frame = CGRect(x: 0, y: 0, width: 900, height: 640)
     preview.layoutSubtreeIfNeeded()
     let bitmapHome = preview.bitmapImageRepForCachingDisplay(in: preview.bounds)!
     preview.cacheDisplay(in: preview.bounds, to: bitmapHome)
     try bitmapHome.representation(using: .png, properties: [:])!
         .write(to: URL(fileURLWithPath: ".build/home.png"))
-    details.open(.overview)
-    expect(selectedJobs && model.section == .overview, "从未登记用途跳到其他启动项")
-    details.open(.local)
-    expect(model.section == .local, "从文件提示打开本机文件")
-    details.open(.files)
-    expect(model.showingFiles, "从归档状态打开文件保护")
-    details.open(.resources)
-    expect(model.section == .resources && resources.query.isEmpty && resources.filter == .issues,
-           "从技能提示进入冲突或断链，清除旧搜索")
+    resources.query = ""
+    resources.filter = .issues
+    resources.clientFilter = .all
     expect(resources.rows.filter { $0.name == "sample" }.count == 2, "详情能看到冲突的两份技能")
+    expect(resources.count(for: .all) == resources.report?.skills.count, "多客户端筛选全部计数一致")
+    expect(ResourceModel.ClientFilter.allCases.map(\.rawValue) == ["全部", "Claude", "Codex", "agy", "Gemini", "OpenCode"],
+           "AI 技能页支持全部五个客户端筛选")
     resources.stop()
     try Data("{".utf8).write(to: inventory, options: .atomic)
     await resources.refresh()

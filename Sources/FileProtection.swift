@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 struct LockedFolder: Identifiable {
@@ -7,9 +8,7 @@ struct LockedFolder: Identifiable {
 }
 
 @MainActor final class FileProtectionModel: ObservableObject {
-    enum Section { case home, files, overview, resources, local, operations }
-    @Published var section = Section.home
-    var showingFiles: Bool { section == .files }
+    @Published private(set) var snapshot: ProtectionSnapshot?
     @Published private(set) var protections = [String]()
     @Published private(set) var folders = [LockedFolder]()
     @Published private(set) var checkedAt: Date?
@@ -18,120 +17,294 @@ struct LockedFolder: Identifiable {
     var title: String {
         checkedAt == nil ? "归档 · 检查中…" : folders.isEmpty ? "归档 · 没有安装锁" : locked ? "归档 · 已锁好" : "归档 · 未全部锁好"
     }
+    var totalLocked: Int { folders.reduce(0) { $0 + $1.report.locked } }
 
     func refresh(list: String = Folders.installed, home: URL = FileManager.default.homeDirectoryForCurrentUser) async {
         let result = await Task.detached(priority: .utility) {
             ((try? Folders.load(list)) ?? []).map { LockedFolder(path: $0, report: Lock.run([$0])) }
         }.value
         guard !Task.isCancelled else { return }
-        let rows = await Task.detached(priority: .utility) { ProtectionRows.read(home: home) }.value
+        let snap = await Task.detached(priority: .utility) { ProtectionSnapshot.read(home: home) }.value
         guard !Task.isCancelled else { return }
-        protections = rows
+        snapshot = snap
+        protections = snap.summaryLines
         folders = result
         checkedAt = Date()
     }
 }
 
-struct DashboardPicker: View {
-    @ObservedObject var model: FileProtectionModel
-
-    var body: some View {
-        Picker("主窗口页面", selection: $model.section) {
-            Text("首页").tag(FileProtectionModel.Section.home)
-            Text("文件保护").tag(FileProtectionModel.Section.files)
-            Text("本机概览").tag(FileProtectionModel.Section.overview)
-            Text("本机文件").tag(FileProtectionModel.Section.local)
-            Text("资源管理").tag(FileProtectionModel.Section.resources)
-            Text("运维").tag(FileProtectionModel.Section.operations)
-        }
-        .labelsHidden().pickerStyle(.segmented).controlSize(.large).frame(width: 514)
-    }
-}
-
 struct FileProtectionPage: View {
     @ObservedObject var model: FileProtectionModel
+    var disk: DiskStatus? = nil
+    var overview: Overview? = nil
+
+    private var activeDisk: DiskStatus {
+        disk ?? model.snapshot?.guardian ?? DiskStatus(title: "检测中", detail: "正在核实系统服务")
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(model.title, systemImage: model.locked ? "lock.fill" : "lock.open")
-                    .font(.title2.bold()).foregroundStyle(model.locked ? Color.green : .orange)
-                Spacer()
-                if let date = model.checkedAt { Text(date, style: .time).foregroundStyle(.secondary) }
-                Button("刷新", systemImage: "arrow.clockwise") { Task { await model.refresh() } }.keyboardShortcut("r")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                guardianCard
+                guardsCard
+                archiveCard
             }
-            Text("归档锁只覆盖下列目录。新文件的内容保护以巡检结果为准。").foregroundStyle(.secondary)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(model.protections, id: \.self) { row in
-                        Text(row).font(.callout).fixedSize(horizontal: false, vertical: true)
-                        Divider()
+            .padding(2)
+        }
+    }
+
+    private var guardianCard: some View {
+        SurfaceCard {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let current = activeDisk.displayed(at: context.date)
+                let caution = !current.verified || current.caution
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("系统资源护栏 (Guardian)", systemImage: "shield")
+                            .font(.headline)
+                        Spacer()
+                        StatusPill(
+                            text: "\(current.title) · \(current.detail)",
+                            tone: caution ? .caution : .healthy
+                        )
                     }
-                    ForEach(model.folders) { folder in
+                    HStack(alignment: .center, spacing: 24) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(folder.path).fontWeight(.medium)
-                            Text(folder.report.summary).font(.callout).foregroundStyle(.secondary)
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(current.free.map { String(format: "%.1f", Double($0) / 1e9) }
+                                    ?? overview?.host.capacity.replacingOccurrences(of: " GB", with: "")
+                                    ?? "—")
+                                    .font(.system(size: 32, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                Text("GB")
+                                    .font(.title3.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Text(current.free == nil ? "Data 卷可用" : "保护判定可用")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(width: 170, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let history = overview?.history, history.count > 1, let date = overview?.host.date {
+                                Chart(history) { point in
+                                    LineMark(
+                                        x: .value("时间", point.id),
+                                        y: .value("可用", point.gb),
+                                        series: .value("连续采样", point.segment)
+                                    )
+                                    .foregroundStyle(caution ? Tone.caution.foreground : Tone.accentTeal)
+                                    .lineStyle(StrokeStyle(lineWidth: 2))
+                                }
+                                .chartXScale(domain: date.addingTimeInterval(-86400)...date)
+                                .chartYScale(domain: .automatic(includesZero: false))
+                                .chartXAxis {
+                                    AxisMarks(values: .stride(by: .hour, count: 6)) {
+                                        AxisValueLabel(format: .dateTime.hour().minute())
+                                    }
+                                }
+                                .chartYAxis {
+                                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3))
+                                }
+                                .frame(height: 68)
+                            } else {
+                                Text("有效采样不足，暂时无法绘制近 24 小时曲线")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(height: 68, alignment: .center)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
+                    HStack {
+                        Text("≤ 30 GB 预警  ·  ≤ 20 GB 暂停派发  ·  ≤ 15 GB 且持续失控时请求关机")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("APFS 容器余量")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                    if let events = model.snapshot?.guardianEvents, !events.isEmpty {
+                        DisclosureGroup("最近限制记录（\(events.count)）") {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(events, id: \.self) { line in
+                                    Text(line).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
+    }
+
+    private var guardsCard: some View {
+        let snap = model.snapshot
+        return SurfaceCard {
+            Text("AI 与桌面护栏").font(.headline)
+            HStack(alignment: .top, spacing: 12) {
+                // Agent Guard
+                subCard {
+                    HStack {
+                        Text("Agent Guard").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        let count = snap?.agentGuard.wiredClients.count ?? 0
+                        let readable = snap?.agentGuard.scriptsReadable ?? false
+                        StatusPill(
+                            text: readable ? (count > 0 ? "已接入 \(count) 端" : "未发现引用") : "脚本缺失",
+                            tone: readable && count > 0 ? .healthy : .caution
+                        )
+                    }
+                    if let clients = snap?.agentGuard.wiredClients, !clients.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                ForEach(clients, id: \.self) { ClientBadge(name: $0) }
+                            }
+                        }
+                    } else {
+                        Text("配置引用不代表当前会话已加载")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    let denials = snap?.agentGuard.recentDenials ?? []
+                    if denials.isEmpty {
+                        Text("最近拒绝：暂无可读记录")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        DisclosureGroup("最近拒绝：\(denials.count) 条") {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(denials, id: \.self) {
+                                    Text($0).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .font(.caption)
+                    }
+                }
+
+                // Desktop Guard
+                subCard {
+                    HStack {
+                        Text("Desktop Guard").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        let state = snap?.desktopGuard.state ?? "检查中"
+                        StatusPill(text: state, tone: state == "运行中" ? .healthy : .caution)
+                    }
+                    Text("\(snap?.desktopGuard.ruleCount ?? 0) 条 SHA-256 指纹")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(.primary)
+                    Divider()
+                    let terminations = snap?.desktopGuard.recentTerminations ?? []
+                    if terminations.isEmpty {
+                        Text("最近拦截：暂无可读记录")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        DisclosureGroup("最近拦截：\(terminations.count) 条") {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(terminations, id: \.self) {
+                                    Text($0).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .font(.caption)
+                    }
+                }
+
+                // agent-isolated
+                subCard {
+                    HStack {
+                        Text("agent-isolated").font(.subheadline.weight(.semibold))
+                        Spacer()
+                        let installed = snap?.isolatedToolInstalled ?? false
+                        StatusPill(text: installed ? "已安装" : "未安装", tone: installed ? .healthy : .neutral)
+                    }
+                    Text("手动隔离命令入口，无桌面连接")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    Text("拒绝信息由调用进程接收")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var archiveCard: some View {
+        SurfaceCard {
+            HStack {
+                Label("归档保险箱 (ArchiveLock)", systemImage: model.locked ? "lock.fill" : "lock.open")
+                    .font(.headline)
+                Spacer()
+                StatusPill(
+                    text: model.folders.isEmpty ? model.title : "\(model.locked ? "已锁好" : "未全部锁好") · \(model.totalLocked) 项",
+                    tone: model.locked ? .healthy : .caution
+                )
+            }
+            if model.folders.isEmpty {
+                Text("当前未安装归档锁。归档锁只覆盖已登记目录。")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(model.folders.enumerated()), id: \.element.id) { index, folder in
+                        HStack(alignment: .top, spacing: 12) {
+                            Text(folder.path)
+                                .font(.callout.monospaced())
+                                .textSelection(.enabled)
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text("已锁 \(folder.report.locked) 项")
+                                    .font(.caption.weight(.medium).monospacedDigit())
+                                Text(folder.report.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(folder.report.complete ? Color.secondary : Tone.caution.foreground)
+                            }
+                        }
+                        .padding(.vertical, 8)
+                        if index < model.folders.count - 1 { Divider() }
+                    }
+                }
+            }
+            if let log = model.snapshot?.archiveLockLastLog, !log.isEmpty {
+                DisclosureGroup("查看最近巡检日志") {
+                    Text(log)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .padding(.top, 4)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func subCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        )
     }
 }
 
 enum ProtectionRows {
     static func read(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> [String] {
-        let root = home.appending(path: ".local/share/agent-guard")
-        let store = LocalStore()
-        func text(_ file: URL) -> String {
-            guard let bytes = try? store.read(file, limit: 512 * 1024, tail: true) else { return "" }
-            return String(decoding: bytes, as: UTF8.self)
-        }
-        func recent(_ name: String, matching: String = " ") -> String {
-            let lines = text(root.appending(path: name)).split(separator: "\n")
-                .filter { $0.contains(matching) }.suffix(3)
-            return lines.isEmpty ? "暂无可读记录" : lines.joined(separator: "\n")
-        }
-        let guardian = DiskStatus.sample()
-        let events = Control.system.history.split(separator: "\n").filter {
-            $0.contains("action=") && !$0.contains("action=allow")
-        }.suffix(2).joined(separator: "\n")
-        let job = Host.launchctl("print", "gui/\(getuid())/local.desktop-guard")
-        let binary = root.appending(path: "DesktopGuard").path
-        let known = job?.text.split(separator: "\n").contains("\tprogram = \(binary)") == true
-        let state = known ? Host.status(job).0 : "未确认运行"
-        let rules = text(root.appending(path: "blocked.sha256")).split(whereSeparator: \.isWhitespace)
-            .filter { $0.count == 64 && $0.allSatisfy { $0.isHexDigit && !$0.isUppercase } }
-        let clients = [("Codex", ".codex/hooks.json"), ("Codex API", ".codex-api/hooks.json"),
-                       ("Claude", ".claude/settings.json"), ("Gemini", ".gemini/settings.json"),
-                       ("agy", ".gemini/config/hooks.json"), ("OpenCode", ".config/opencode/plugins/agent-guard/index.js")]
-        // Only read the two shared configurations we know. Keep O_NOFOLLOW
-        // on the final file and never open a path supplied by an arbitrary link.
-        let shared = [".codex-api/hooks.json": ".codex/hooks.json",
-                      ".claude/settings.json": "dotfiles/claude/.claude/settings.json"]
-        func configuration(_ path: String) -> String {
-            let file = home.appending(path: path)
-            if let other = shared[path],
-               let link = try? FileManager.default.destinationOfSymbolicLink(atPath: file.path) {
-                let target = home.appending(path: other)
-                guard link == target.path || link == "../" + other else { return "" }
-                return text(target)
-            }
-            return text(file)
-        }
-        let wired = clients.filter { configuration($0.1).contains("agent-guard/guard.py") }
-            .map { $0.0 }.joined(separator: "、")
-        let fm = FileManager.default
-        let hooks = ["guard.py", "desktop.py"].allSatisfy { fm.isReadableFile(atPath: root.appending(path: $0).path) }
-        let isolated = fm.isExecutableFile(atPath: home.appending(path: ".local/bin/agent-isolated").path)
-        return [
-            "Guardian · \(guardian.title) · \(guardian.detail)\n磁盘、内存和受控任务 · " +
-                (events.isEmpty ? "暂无可读限制记录，详细日志仅管理员可读" : events),
-            "Agent Guard · \(hooks ? "脚本可读" : "脚本缺失") · 命令与电脑操作\n配置引用（不代表会话已加载） · \(wired.isEmpty ? "未发现" : wired)\n最近拒绝 · \(recent("denials.log"))",
-            "Desktop Guard · \(state) · 新启动的桌面应用，\(rules.count) 条指纹\n确认终止 · \(recent("desktop.log", matching: " terminated=true "))",
-            "agent-isolated · \(isolated ? "已安装" : "未安装或不完整") · 仅手动启动的命令及其子进程，无桌面连接，拒绝信息由调用进程接收",
-            "ArchiveLock · 文件系统拒绝操作不逐次记载，最近巡检\n" +
-                text(URL(fileURLWithPath: "/Library/ArchiveLock/lock.log")).split(separator: "\n").suffix(1).joined()
-        ]
+        ProtectionSnapshot.read(home: home).summaryLines
     }
 }
