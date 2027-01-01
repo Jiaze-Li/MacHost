@@ -17,6 +17,11 @@ SKIP = {'Library/CloudStorage', 'Library/Mobile Documents', 'Library/Keychains',
         '.ssh', '.gnupg', '.aws', '.Trash', 'Library/Mail', 'Library/Messages',
         'Library/Application Support/com.apple.LaunchServicesTemplateApp.dv'}
 SOURCE = {'.sh', '.zsh', '.py', '.swift', '.rb', '.js', '.ts', '.go', '.rs', '.pl', '.c', '.cpp'}
+_S_ISDIR = stat.S_ISDIR
+_S_ISREG = stat.S_ISREG
+_S_ISLNK = stat.S_ISLNK
+_OPEN_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_HAS_FLAGS = hasattr(os.stat_result, 'st_flags')
 
 
 def write(path, value):
@@ -106,8 +111,7 @@ class Inventory:
         total = size = 0
         fd = None
         try:
-            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                         dir_fd=parent_fd)
+            fd = os.open(root, _OPEN_DIR, dir_fd=parent_fd)
             if os.fstat(fd).st_dev != self.device:
                 return 0
             with os.scandir(fd) as entries:
@@ -120,11 +124,12 @@ class Inventory:
                         continue
                     try:
                         info = entry.stat(follow_symlinks=False)
-                        if info.st_dev != self.device or getattr(info, 'st_flags', 0) & 0x40000000:
+                        if info.st_dev != self.device or ((info.st_flags if _HAS_FLAGS else 0) & 0x40000000):
                             continue
-                        directory = stat.S_ISDIR(info.st_mode)
+                        mode = info.st_mode
+                        directory = _S_ISDIR(mode)
                         if inspect:
-                            self.check(self.home / key, key, directory, stat.S_ISLNK(info.st_mode))
+                            self.check(self.home / key, key, directory, _S_ISLNK(mode))
                         if directory:
                             if depth >= 64:
                                 self.skipped.add(key)
@@ -144,7 +149,7 @@ class Inventory:
                                 child = False
                             total += self.walk(entry.name, key, depth + 1, child, fd)
                             size += self.sizes.get(key, 0)
-                        elif stat.S_ISREG(info.st_mode):
+                        elif _S_ISREG(mode):
                             total += 1
                             size += info.st_blocks * 512
                     except (OSError, RuntimeError):

@@ -1,9 +1,28 @@
 import SwiftUI
 
+struct FileScanError: Codable, Equatable {
+    let time: Double
+    let reason: String
+}
+
 enum FileScan {
-    static func run(reset: Bool) -> Bool {
-        SystemTool.run(["/usr/bin/nice", "-n", "10", "/usr/bin/python3", "-I", "-B",
-                        "-c", FileScript.code, reset ? "reset" : "scan"], timeout: 600)?.status == 0
+    static func run(reset: Bool, store: LocalStore = LocalStore(), timeout: Double = 1800) -> Bool {
+        var timedOut = false
+        let reply = SystemTool.run(["/usr/bin/nice", "-n", "10", "/usr/bin/python3", "-I", "-B",
+                                    "-c", FileScript.code, reset ? "reset" : "scan"],
+                                   timeout: timeout, onTimeout: { timedOut = true })
+        if reply?.status == 0 {
+            store.recordScanError(nil)
+            return true
+        }
+        let reason: String
+        if timedOut {
+            reason = "统计超时（超过 \(Int(timeout / 60)) 分钟），当前仍显示上次结果"
+        } else {
+            reason = "统计未完成（退出码 \(reply?.status ?? -1)），请核对文件约定和目录访问权限"
+        }
+        store.recordScanError(reason)
+        return false
     }
 }
 
@@ -31,10 +50,10 @@ struct FileReport: Decodable {
         guard let free, let best, best >= 0, free >= 0 else { return nil }
         func gb(_ value: Int64) -> String { String(format: "%.2f GB", Double(value) / 1e9) }
         guard let unattributed else {
-            return "当前可用 \(gb(free))    读取范围与起点不同，暂不计算未归因空间"
+            return "统计时可用 \(gb(free))    读取范围与起点不同，暂不计算未归因空间"
         }
         guard best >= free else { return nil }
-        return "最佳可用 \(gb(best))    当前可用 \(gb(free))    多占用 \(gb(best - free))    未归因 \(gb(unattributed))"
+        return "最佳可用 \(gb(best))    统计时可用 \(gb(free))    多占用 \(gb(best - free))    未归因 \(gb(unattributed))"
     }
 }
 
@@ -63,6 +82,25 @@ struct LocalStore {
 
     func report() throws -> FileReport {
         try JSONDecoder().decode(FileReport.self, from: read(root.appending(path: "MacHost/files.json"), limit: 2 << 20))
+    }
+
+    var scanErrorURL: URL { root.appending(path: "MacHost/files-error.json") }
+
+    func scanError() -> FileScanError? {
+        guard let data = try? read(scanErrorURL, limit: 16384) else { return nil }
+        return try? JSONDecoder().decode(FileScanError.self, from: data)
+    }
+
+    func recordScanError(_ reason: String?, at time: Double = Date().timeIntervalSince1970) {
+        guard let reason else {
+            try? FileManager.default.removeItem(at: scanErrorURL)
+            return
+        }
+        let dir = scanErrorURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(FileScanError(time: time, reason: reason)) {
+            try? data.write(to: scanErrorURL, options: .atomic)
+        }
     }
 
     func history() throws -> [TidyRun] {
@@ -103,6 +141,7 @@ struct LocalFilesPage: View {
     @State private var enabled = false
     @State private var scanning = false
     @State private var failure = false
+    @State private var scanError: FileScanError?
     @State private var confirm = false
     @State private var expanded = false
     var active: Bool = true
@@ -116,8 +155,14 @@ struct LocalFilesPage: View {
         Date(timeIntervalSince1970: time).formatted(.dateTime.month().day().hour().minute())
     }
 
+    private var activeScanError: FileScanError? {
+        guard let scanError, scanError.time > (report?.time ?? 0) else { return nil }
+        return scanError
+    }
+
     private func reload() {
         report = try? store.report()
+        scanError = store.scanError()
         rules = try? store.switches()
         enabled = FileManager.default.fileExists(atPath: store.tidy.appending(path: "enabled").path)
         let records = (try? store.history()) ?? []
@@ -215,7 +260,13 @@ struct LocalFilesPage: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if tab == .overview {
                             scanHeader
-                            if failure { Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(Tone.caution.foreground) }
+                            if let err = activeScanError {
+                                Label("\(stamp(err.time)) 统计失败：\(err.reason)", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.callout)
+                                    .foregroundStyle(Tone.caution.foreground)
+                            } else if failure {
+                                Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(Tone.caution.foreground)
+                            }
                         }
                         switch tab {
                         case .overview:
@@ -225,7 +276,7 @@ struct LocalFilesPage: View {
                                     if let r = report {
                                         let isBaseline = r.start == r.time
                                         StatusPill(
-                                            text: isBaseline ? "刚建立基线" : (r.growth.isEmpty ? "无明显增长" : "\(r.growth.count) 组"),
+                                            text: isBaseline ? "基线起点 · 尚无对比" : (r.growth.isEmpty ? "无明显增长" : "\(r.growth.count) 组"),
                                             tone: isBaseline ? .neutral : (r.growth.isEmpty ? .healthy : .caution)
                                         )
                                     }

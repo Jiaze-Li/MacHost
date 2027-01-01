@@ -176,8 +176,24 @@ import SwiftUI
                                     "~/Desktop/demo 下 2 项  →  ~/Downloads/scripts", "~/Downloads/a.py  →  ~/Downloads/scripts"], growth: [], free: nil, best: nil, unattributed: nil)
     let partial = FileReport(time: 2, start: 1, count: 1, threshold: 10, skipped: 1,
                              issues: [], growth: [], free: 145, best: 127, unattributed: nil)
+    expect(partial.spaceSummary?.contains("统计时可用") == true && partial.spaceSummary?.contains("当前可用") == false,
+           "部分读取时的空间摘要应标注为统计时可用")
     expect(partial.spaceSummary?.contains("读取范围与起点不同") == true, "部分读取时不显示虚假空间差额")
+    let full = FileReport(time: 2, start: 1, count: 1, threshold: 10, skipped: 0,
+                          issues: [], growth: [], free: 120_000_000_000, best: 130_000_000_000, unattributed: 1_000_000_000)
+    expect(full.spaceSummary?.contains("统计时可用") == true && full.spaceSummary?.contains("当前可用") == false,
+           "完整读取时的空间摘要应标注为统计时可用")
     expect(mixed.spaceSummary == nil, "兼容没有空间信息的旧统计")
+    let baselineSample = #"{"time":5,"start":5,"count":20,"threshold":10,"skipped":0,"issues":[],"growth":[]}"#
+    try Data(baselineSample.utf8).write(to: stats)
+    expect(HomeSummary(store: store).growth == "基线起点", "起点与统计时间相同时显示基线起点")
+    store.recordScanError("统计超时", at: 10)
+    expect(HomeSummary(store: store).activeScanError?.reason == "统计超时", "晚于上次统计的失败原因应显示")
+    let newerSample = #"{"time":12,"start":5,"count":20,"threshold":10,"skipped":0,"issues":[],"growth":[]}"#
+    try Data(newerSample.utf8).write(to: stats)
+    expect(HomeSummary(store: store).activeScanError == nil, "有更新的成功统计后不再显示旧失败")
+    store.recordScanError(nil)
+    expect(!fm.fileExists(atPath: store.scanErrorURL.path), "成功后应清除失败记录文件")
     expect(mixed.locationHints.map { String($0.prefix(2)) } == ["配置", "命令", "启动", "整组", "源码"],
            "位置提示按来源区分，混合目录不直接建议整体迁走")
     let inventory = home.appending(path: "skills.json")
