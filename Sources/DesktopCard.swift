@@ -318,14 +318,17 @@ struct DesktopCardView: View {
     }
 }
 
-@MainActor final class DesktopCardController: NSObject {
+@MainActor final class DesktopCardController: NSObject, NSWindowDelegate {
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
     private var window: NSWindow?
+    private var returnToDesktop: Task<Void, Never>?
     private(set) var onDesktop: Bool = UserDefaults.standard.object(forKey: "desktopCardOnDesktop") as? Bool ?? true
 
     var isVisible: Bool { window?.isVisible == true }
 
     func applyLayer() {
+        returnToDesktop?.cancel()
+        returnToDesktop = nil
         guard let window else { return }
         window.level = onDesktop ? Self.desktopLevel : .floating
         window.collectionBehavior = onDesktop ? [.canJoinAllSpaces, .stationary, .ignoresCycle] : [.moveToActiveSpace]
@@ -338,6 +341,40 @@ struct DesktopCardView: View {
         window?.orderFront(nil)
     }
 
+    func prepareReveal() {
+        guard let window, onDesktop else { return }
+        window.level = .floating
+        guard !window.isKeyWindow, returnToDesktop == nil else { return }
+        returnToDesktop = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            self?.finishReveal()
+        }
+    }
+
+    func finishReveal() {
+        guard window?.isKeyWindow == false else { return }
+        applyLayer()
+    }
+
+    func reveal() {
+        guard let window else { return }
+        prepareReveal()
+        window.orderFront(nil)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        returnToDesktop?.cancel()
+        returnToDesktop = nil
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        applyLayer()
+    }
+
+    func applicationDidResignActive() {
+        if returnToDesktop == nil { applyLayer() }
+    }
+
     private func resizeToFit(_ host: NSView, in panel: NSWindow) {
         let fitted = max(host.fittingSize.height, 360)
         guard abs(panel.frame.height - fitted) >= 1 else { return }
@@ -348,12 +385,13 @@ struct DesktopCardView: View {
         panel.setFrame(frame, display: true)
     }
 
-    func show<Content: View>(@ViewBuilder content: () -> Content) {
-        if let window, let host = window.contentView as? NSHostingView<Content> {
-            host.rootView = content()
-            resizeToFit(host, in: window)
-            applyLayer()
-            window.orderFront(nil)
+    func show<Content: View>(reveal: Bool = false, @ViewBuilder content: () -> Content) {
+        if let window {
+            if let host = window.contentView as? NSHostingView<Content> {
+                host.rootView = content()
+                resizeToFit(host, in: window)
+            }
+            if reveal { self.reveal() } else { applyLayer(); window.orderFront(nil) }
             return
         }
         let host = NSHostingView(rootView: content())
@@ -374,12 +412,12 @@ struct DesktopCardView: View {
         panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.appearance = NSAppearance(named: .aqua)
+        panel.delegate = self
         panel.contentView = host
         panel.center()
         panel.setFrameAutosaveName("MacHostDesktopCardPosition")
         window = panel
-        applyLayer()
-        panel.orderFront(nil)
+        if reveal { self.reveal() } else { applyLayer(); panel.orderFront(nil) }
     }
 
     func update<Content: View>(_ rootView: Content) {
@@ -389,6 +427,8 @@ struct DesktopCardView: View {
     }
 
     func hide() {
+        returnToDesktop?.cancel()
+        returnToDesktop = nil
         window?.orderOut(nil)
     }
 }

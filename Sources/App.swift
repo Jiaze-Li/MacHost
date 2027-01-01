@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -102,90 +103,296 @@ enum Main {
         case "--status", "status":
             print(Host.sample().summary)
         case nil:
-            Viewer.main()
+            let app = NSApplication.shared
+            let delegate = MacHostAppDelegate()
+            app.delegate = delegate
+            app.run()
         default:
             exit(64)
         }
     }
 }
 
-struct Viewer: App {
-    var body: some Scene {
-        Window("MacHost", id: "overview") {
-            Dashboard().frame(minWidth: 960, minHeight: 640)
-        }.defaultSize(width: 1120, height: 760)
+@MainActor final class MacHostStore: ObservableObject {
+    let nav = AppNavigation()
+    let model = Model()
+    let files = FileProtectionModel()
+    let resources = ResourceModel()
+    @Published var summary: HomeSummary?
+    @Published var onDesktop = UserDefaults.standard.object(forKey: "desktopCardOnDesktop") as? Bool ?? true
+    private var started = false
+    private var heartbeatTask: Task<Void, Never>?
+    private var modelTask: Task<Void, Never>?
+    private var summaryTask: Task<Void, Never>?
+    var isMainWindowVisible: () -> Bool = { false }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        heartbeatTask = Task {
+            for await status in DiskStatus.updates() {
+                model.disk = status
+            }
+        }
+        modelTask = Task {
+            await model.refresh()
+            while !Task.isCancelled {
+                let interval = isMainWindowVisible() ? 10 : 60
+                do { try await Task.sleep(for: .seconds(interval)) } catch { break }
+                await model.refresh()
+            }
+        }
+        summaryTask = Task {
+            await resources.refresh()
+            while !Task.isCancelled {
+                summary = await Task.detached(priority: .utility) { HomeSummary() }.value
+                await files.refresh()
+                do { try await Task.sleep(for: .seconds(60)) } catch { break }
+            }
+        }
+    }
+
+    func refreshNow() {
+        Task {
+            await model.refresh()
+            await files.refresh()
+            await resources.refresh(traces: nav.section == .skills)
+            summary = await Task.detached(priority: .utility) { HomeSummary() }.value
+        }
+    }
+}
+
+private struct LiveDesktopCardView: View {
+    @ObservedObject var store: MacHostStore
+    @ObservedObject var model: Model
+    @ObservedObject var files: FileProtectionModel
+    @ObservedObject var resources: ResourceModel
+    let onOpen: (DesktopCardTarget) -> Void
+    let onToggleLayer: () -> Void
+    let onHide: () -> Void
+
+    var body: some View {
+        DesktopCardView(
+            status: model.disk,
+            overview: model.overview,
+            files: files,
+            resources: resources,
+            summary: store.summary,
+            onDesktop: store.onDesktop,
+            onRefresh: { store.refreshNow() },
+            onOpen: onOpen,
+            onToggleLayer: onToggleLayer,
+            onHide: onHide
+        )
+    }
+}
+
+@MainActor final class MacHostAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    private let store = MacHostStore()
+    private let cardController = DesktopCardController()
+    private var mainWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
+        installStatusItem()
+        store.isMainWindowVisible = { [weak self] in self?.mainWindow?.isVisible == true }
+        store.start()
+        store.nav.showDesktopCard = true
+        showDesktopCard(reveal: true)
+    }
+
+    func applicationDidResignActive(_ notification: Notification) {
+        cardController.applicationDidResignActive()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if mainWindow?.isVisible == true {
+            openMainWindow(target: nil)
+        } else {
+            store.nav.showDesktopCard = true
+            showDesktopCard(reveal: true)
+        }
+        return false
+    }
+
+    private func installMainMenu() {
+        let menuBar = NSMenu()
+        let appMenu = NSMenu(title: "MacHost")
+        let appItem = NSMenuItem(title: "MacHost", action: nil, keyEquivalent: "")
+        appItem.submenu = appMenu
+        appMenu.addItem(withTitle: "打开主窗口", action: #selector(menuOpenMain), keyEquivalent: "o")
+        appMenu.addItem(withTitle: "刷新状态", action: #selector(menuRefresh), keyEquivalent: "r")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenu.addItem(withTitle: "退出 MacHost", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menuBar.addItem(appItem)
+
+        let editMenu = NSMenu(title: "编辑")
+        let editItem = NSMenuItem(title: "编辑", action: nil, keyEquivalent: "")
+        editItem.submenu = editMenu
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        menuBar.addItem(editItem)
+
+        NSApp.mainMenu = menuBar
+    }
+
+    private func installStatusItem() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: "MacHost")
+            button.image?.isTemplate = true
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        statusItem = item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let cardVisible = cardController.isVisible
+        menu.addItem(withTitle: cardVisible ? "隐藏桌面小卡片" : "显示桌面小卡片",
+                     action: #selector(menuToggleCard), keyEquivalent: "")
+        let layerItem = menu.addItem(withTitle: "放在桌面层",
+                                     action: #selector(menuToggleLayer), keyEquivalent: "")
+        layerItem.state = cardController.onDesktop ? .on : .off
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "打开主窗口", action: #selector(menuOpenMain), keyEquivalent: "")
+        menu.addItem(withTitle: "刷新状态", action: #selector(menuRefresh), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 MacHost", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        for item in menu.items where item.action != nil && item.action != #selector(NSApplication.terminate(_:)) {
+            item.target = self
+        }
+    }
+
+    private func showDesktopCard(reveal: Bool) {
+        cardController.show(reveal: reveal) {
+            LiveDesktopCardView(
+                store: store,
+                model: store.model,
+                files: store.files,
+                resources: store.resources,
+                onOpen: { [weak self] target in self?.openMainWindow(target: target) },
+                onToggleLayer: { [weak self] in self?.toggleCardLayer() },
+                onHide: { [weak self] in self?.hideDesktopCard() }
+            )
+        }
+    }
+
+    private func hideDesktopCard() {
+        store.nav.showDesktopCard = false
+        cardController.hide()
+    }
+
+    private func toggleCardLayer() {
+        cardController.toggleLayer()
+        store.onDesktop = cardController.onDesktop
+    }
+
+    private func openMainWindow(target: DesktopCardTarget?) {
+        if let target {
+            switch target {
+            case .home:
+                store.nav.section = .home
+            case .protection:
+                store.nav.section = .protection
+            case .automation:
+                store.nav.automationTab = .inventory
+                store.nav.section = .automation
+            case .storageLocations:
+                store.nav.storageTab = .locations
+                store.nav.section = .storage
+            case .storageGrowth:
+                store.nav.storageTab = .growth
+                store.nav.section = .storage
+            case .skillsIssues:
+                store.resources.query = ""
+                store.resources.clientFilter = .all
+                store.resources.filter = .issues
+                store.nav.section = .skills
+            }
+        }
+        NSApp.setActivationPolicy(.regular)
+        if mainWindow == nil {
+            let root = Dashboard(
+                store: store,
+                nav: store.nav,
+                model: store.model,
+                files: store.files,
+                resources: store.resources,
+                onShowCard: { [weak self] in self?.showDesktopCard(reveal: true) },
+                onHideCard: { [weak self] in self?.hideDesktopCard() },
+                onToggleLayer: { [weak self] in self?.toggleCardLayer() }
+            )
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1120, height: 760),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = "MacHost"
+            window.contentMinSize = NSSize(width: 960, height: 640)
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.contentView = NSHostingView(rootView: root)
+            window.center()
+            window.setFrameAutosaveName("MacHostMainWindowFrame")
+            mainWindow = window
+        }
+        if let window = mainWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        Task { await store.resources.refresh(traces: store.nav.section == .skills) }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === mainWindow {
+            if !cardController.isVisible {
+                store.resources.stop()
+            }
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    @objc private func menuToggleCard() {
+        if cardController.isVisible {
+            hideDesktopCard()
+        } else {
+            store.nav.showDesktopCard = true
+            showDesktopCard(reveal: true)
+        }
+    }
+
+    @objc private func menuToggleLayer() {
+        toggleCardLayer()
+    }
+
+    @objc private func menuOpenMain() {
+        openMainWindow(target: nil)
+    }
+
+    @objc private func menuRefresh() {
+        store.refreshNow()
     }
 }
 
 struct Dashboard: View {
-    @State private var summary: HomeSummary?
-    @State private var reload = 0
-    @StateObject private var nav = AppNavigation()
-    @StateObject private var resources = ResourceModel()
-    @StateObject private var model = Model()
-    @StateObject private var files = FileProtectionModel()
-    @StateObject private var cardController = DesktopCardControllerBox()
-    @Environment(\.scenePhase) var phase
-
-    private func desktopCardView() -> DesktopCardView {
-        DesktopCardView(
-            status: model.disk.displayed(at: Date()),
-            overview: model.overview,
-            files: files,
-            resources: resources,
-            summary: summary,
-            onDesktop: cardController.controller.onDesktop,
-            onRefresh: {
-                reload += 1
-                Task { await model.refresh(); await files.refresh(); await resources.refresh() }
-            },
-            onOpen: { target in
-                switch target {
-                case .home:
-                    nav.section = .home
-                case .protection:
-                    nav.section = .protection
-                case .automation:
-                    nav.automationTab = .inventory
-                    nav.section = .automation
-                case .storageLocations:
-                    nav.storageTab = .locations
-                    nav.section = .storage
-                case .storageGrowth:
-                    nav.storageTab = .growth
-                    nav.section = .storage
-                case .skillsIssues:
-                    resources.query = ""
-                    resources.clientFilter = .all
-                    resources.filter = .issues
-                    nav.section = .skills
-                }
-                NSApp.activate(ignoringOtherApps: true)
-                if let main = NSApp.windows.first(where: { $0.title == "MacHost" }) {
-                    if main.isMiniaturized { main.deminiaturize(nil) }
-                    main.makeKeyAndOrderFront(nil)
-                }
-            },
-            onToggleLayer: {
-                cardController.controller.toggleLayer()
-                cardController.controller.update(desktopCardView())
-            },
-            onHide: {
-                nav.showDesktopCard = false
-                cardController.controller.hide()
-            }
-        )
-    }
-
-    private func syncDesktopCard() {
-        if nav.showDesktopCard {
-            if cardController.controller.isVisible {
-                cardController.controller.update(desktopCardView())
-            } else {
-                cardController.controller.show { desktopCardView() }
-            }
-        }
-    }
+    @ObservedObject var store: MacHostStore
+    @ObservedObject var nav: AppNavigation
+    @ObservedObject var model: Model
+    @ObservedObject var files: FileProtectionModel
+    @ObservedObject var resources: ResourceModel
+    let onShowCard: () -> Void
+    let onHideCard: () -> Void
+    let onToggleLayer: () -> Void
 
     var body: some View {
         HStack(spacing: 0) {
@@ -207,41 +414,11 @@ struct Dashboard: View {
             .frame(minWidth: 780, minHeight: 540)
         }
         .onChange(of: nav.section) {
-            if nav.section != .home && nav.section != .skills { resources.stop() }
-        }
-        .onChange(of: nav.showDesktopCard) { _, show in
-            if show { cardController.controller.show { desktopCardView() } }
-            else { cardController.controller.hide() }
-        }
-        .onDisappear { resources.stop() }
-        .task {
-            for await status in DiskStatus.updates() {
-                model.disk = status
-                syncDesktopCard()
+            if nav.section == .home || nav.section == .skills {
+                Task { await resources.refresh(traces: nav.section == .skills) }
+            } else if !nav.showDesktopCard {
+                resources.stop()
             }
-        }
-        .task {
-            await model.refresh()
-            syncDesktopCard()
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(10)) } catch { break }
-                if phase == .active {
-                    await model.refresh()
-                    syncDesktopCard()
-                }
-            }
-        }
-        .task(id: phase == .active || nav.showDesktopCard) {
-            guard phase == .active || nav.showDesktopCard else { return }
-            while !Task.isCancelled {
-                summary = await Task.detached(priority: .utility) { HomeSummary() }.value
-                await files.refresh()
-                syncDesktopCard()
-                do { try await Task.sleep(for: .seconds(60)) } catch { break }
-            }
-        }
-        .onChange(of: phase) {
-            if phase == .active { Task { await model.refresh(); syncDesktopCard() } }
         }
     }
 
@@ -292,7 +469,7 @@ struct Dashboard: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let disk = model.disk.displayed(at: context.date)
                 let ok = disk.verified && !disk.caution
-                let time = Date().formatted(.dateTime.hour().minute())
+                let time = context.date.formatted(.dateTime.hour().minute())
                 StatusPill(
                     text: ok ? "心跳正常 · \(time)" : "\(disk.title) · \(time)",
                     tone: ok ? .healthy : .caution
@@ -316,12 +493,12 @@ struct Dashboard: View {
                 Spacer()
                 if nav.section == .home || nav.section == .protection {
                     Button("刷新", systemImage: "arrow.clockwise") {
-                        reload += 1
-                        Task { await model.refresh(); await files.refresh(); syncDesktopCard() }
+                        store.refreshNow()
                     }.keyboardShortcut("r")
                 }
                 Button {
-                    nav.showDesktopCard.toggle()
+                    if nav.showDesktopCard { onHideCard() }
+                    else { nav.showDesktopCard = true; onShowCard() }
                 } label: {
                     Label(nav.showDesktopCard ? "隐藏小卡片" : "桌面小卡片", systemImage: "rectangle.on.rectangle")
                 }
@@ -330,8 +507,8 @@ struct Dashboard: View {
                 Menu {
                     Button("换机核对…") { nav.showMigration = true }
                     Divider()
-                    Button(cardController.controller.onDesktop ? "小卡片取消置底桌面层" : "小卡片放在桌面层") {
-                        cardController.controller.toggleLayer()
+                    Button(store.onDesktop ? "小卡片取消置底桌面层" : "小卡片放在桌面层") {
+                        onToggleLayer()
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -345,27 +522,9 @@ struct Dashboard: View {
 
             switch nav.section {
             case .home:
-                HomePage(nav: nav, files: files, resources: resources, model: model, summary: summary)
-                    .task(id: reload) { await resources.refresh(); syncDesktopCard() }
-                    .task(id: phase == .active ? reload : -1) {
-                        guard phase == .active else { return }
-                        while !Task.isCancelled {
-                            summary = await Task.detached(priority: .utility) { HomeSummary() }.value
-                            await files.refresh()
-                            syncDesktopCard()
-                            do { try await Task.sleep(for: .seconds(60)) } catch { break }
-                        }
-                    }
+                HomePage(nav: nav, files: files, resources: resources, model: model, summary: store.summary)
             case .protection:
                 FileProtectionPage(model: files, disk: model.disk, overview: model.overview)
-                    .task(id: phase) {
-                        guard phase == .active else { return }
-                        while !Task.isCancelled {
-                            await files.refresh()
-                            syncDesktopCard()
-                            do { try await Task.sleep(for: .seconds(60)) } catch { break }
-                        }
-                    }
             case .automation:
                 AutomationPage(tab: $nav.automationTab, model: model)
             case .storage:
@@ -377,8 +536,4 @@ struct Dashboard: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
-}
-
-@MainActor private final class DesktopCardControllerBox: ObservableObject {
-    let controller = DesktopCardController()
 }

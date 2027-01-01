@@ -75,6 +75,8 @@ import SwiftUI
         defer: false
     )
     expect(dragWindow.canBecomeKey && dragWindow.canBecomeMain, "桌面小卡片窗口应可成为 Key 窗口以支持拖动")
+    expect(DesktopCardController.desktopLevel == NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1),
+           "桌面小卡片应默认位于桌面图标之上、普通窗口之下")
 
     let card = DesktopCardView(
         status: DiskStatus(title: "已启用", detail: "允许受控任务启动", free: 142_800_000_000, verified: true, caution: false),
