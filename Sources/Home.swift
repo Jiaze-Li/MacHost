@@ -53,7 +53,7 @@ struct HomePage: View {
         }
         if locationCount > 0 {
             items.append(("文件位置待核实", "\(locationCount) 组", "folder", {
-                nav.storageTab = .locations
+                nav.storageTab = .overview
                 nav.section = .storage
             }))
         }
@@ -224,7 +224,7 @@ struct HomePage: View {
                         Text("最近动态").font(.headline)
                         VStack(spacing: 0) {
                             Button {
-                                nav.storageTab = .growth
+                                nav.storageTab = .overview
                                 nav.section = .storage
                             } label: {
                                 HStack(spacing: 10) {

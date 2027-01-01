@@ -105,10 +105,11 @@ struct LocalFilesPage: View {
     @State private var failure = false
     @State private var confirm = false
     @State private var expanded = false
-    @Environment(\.scenePhase) private var phase
+    var active: Bool = true
 
-    init(tab: Binding<StorageTab> = .constant(.growth)) {
+    init(tab: Binding<StorageTab> = .constant(.overview), active: Bool = true) {
         _tab = tab
+        self.active = active
     }
 
     private func stamp(_ time: Double) -> String {
@@ -137,31 +138,53 @@ struct LocalFilesPage: View {
 
     @ViewBuilder private func findings(_ rows: [String], _ empty: String) -> some View {
         if rows.isEmpty {
-            Label(empty, systemImage: "checkmark.circle.fill").foregroundStyle(Tone.healthy.foreground)
+            Label(empty, systemImage: "checkmark.circle.fill")
+                .foregroundStyle(Tone.healthy.foreground)
+                .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            ForEach(rows.indices.prefix(5), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
-            if rows.count > 5 {
-                DisclosureGroup("另有 \(rows.count - 5) 项") {
-                    ForEach(rows.indices.dropFirst(5), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(rows.indices.prefix(5), id: \.self) {
+                    Text(rows[$0])
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if rows.count > 5 {
+                    DisclosureGroup("另有 \(rows.count - 5) 项") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(rows.indices.dropFirst(5), id: \.self) {
+                                Text(rows[$0])
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(.top, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private var scanHeader: some View {
-        HStack {
-            if let r = report {
-                Text("统计于 \(stamp(r.time))   ·   \(r.count) 个文件").foregroundStyle(.secondary)
-                if r.skipped > 0 { StatusPill(text: "\(r.skipped) 处未能读取", tone: .caution) }
-                if Date().timeIntervalSince1970 - r.time > 90000 {
-                    StatusPill(text: "统计已过期", tone: .caution)
+        SurfaceCard(padding: 12) {
+            HStack {
+                if let r = report {
+                    Text("统计于 \(stamp(r.time))   ·   \(r.count) 个文件").foregroundStyle(.secondary)
+                    if r.skipped > 0 { StatusPill(text: "\(r.skipped) 处未能读取", tone: .caution) }
+                    if Date().timeIntervalSince1970 - r.time > 90000 {
+                        StatusPill(text: "统计已过期", tone: .caution)
+                    }
+                } else {
+                    StatusPill(text: "暂无可用统计", tone: .caution)
                 }
-            } else {
-                StatusPill(text: "暂无可用统计", tone: .caution)
+                Spacer()
+                if scanning { ProgressView().controlSize(.small) }
+                Button(scanning ? "统计中…" : "重新统计") { scan(reset: false) }.disabled(scanning)
             }
-            Spacer()
-            if scanning { ProgressView().controlSize(.small) }
-            Button(scanning ? "统计中…" : "重新统计") { scan(reset: false) }.disabled(scanning)
         }
     }
 
@@ -173,29 +196,39 @@ struct LocalFilesPage: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 380)
+                .fixedSize()
                 Spacer()
-                if tab == .growth || tab == .locations {
+                switch tab {
+                case .overview:
                     Text("每天 11:15 自动统计").font(.caption).foregroundStyle(.secondary)
-                } else if tab == .tidy {
+                case .development:
+                    Text("本地快照 · 不执行清理").font(.caption).foregroundStyle(.secondary)
+                case .tidy:
                     Text("每天 10:30 · " + (enabled ? "自动清理开启" : "仅预览")).font(.caption).foregroundStyle(.secondary)
                 }
             }
 
             if tab == .development {
-                OperationsList(area: .development)
+                OperationsList(area: .development, active: active)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if tab == .growth || tab == .locations {
+                        if tab == .overview {
                             scanHeader
                             if failure { Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(Tone.caution.foreground) }
                         }
                         switch tab {
-                        case .growth:
+                        case .overview:
                             SurfaceCard {
                                 HStack {
                                     Label("最近多了什么", systemImage: "chart.line.uptrend.xyaxis").font(.headline)
+                                    if let r = report {
+                                        let isBaseline = r.start == r.time
+                                        StatusPill(
+                                            text: isBaseline ? "刚建立基线" : (r.growth.isEmpty ? "无明显增长" : "\(r.growth.count) 组"),
+                                            tone: isBaseline ? .neutral : (r.growth.isEmpty ? .healthy : .caution)
+                                        )
+                                    }
                                     Spacer()
                                     if let r = report {
                                         Text("起点 \(stamp(r.start))").font(.caption).foregroundStyle(.secondary)
@@ -213,17 +246,32 @@ struct LocalFilesPage: View {
                                     Text("基线保存在本机 Application Support，不会随重装丢失；可用空间创新高或恢复完整读取时自动更新。")
                                         .font(.caption).foregroundStyle(.secondary)
                                     DisclosureGroup("统计范围与排除项") {
-                                        Text("只统计主目录内同卷的本地普通文件，按分配块估算。跳过云盘和占位文件、钥匙串、邮件、信息、废纸篓、.ssh、.gnupg、.aws、LaunchServices 模板和 MacHost 状态目录。不跟随符号链接。")
-                                        Text("未能读取只统计尝试读取时跳过的位置。主目录外的文件、快照和共享块也会影响卷可用空间。")
-                                    }.font(.caption).foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text("只统计主目录内同卷的本地普通文件，按分配块估算。跳过云盘和占位文件、钥匙串、邮件、信息、废纸篓、.ssh、.gnupg、.aws、LaunchServices 模板和 MacHost 状态目录。不跟随符号链接。")
+                                            Text("未能读取只统计尝试读取时跳过的位置。主目录外的文件、快照和共享块也会影响卷可用空间。")
+                                        }
+                                        .padding(.top, 4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                     findings(r.growth, "没有明显增长")
                                 } else {
                                     Text("等待统计").foregroundStyle(.secondary)
                                 }
                             }
-                        case .locations:
                             SurfaceCard {
-                                Label("位置与来源待核实", systemImage: "folder.badge.questionmark").font(.headline)
+                                HStack {
+                                    Label("位置与来源待核实", systemImage: "folder.badge.questionmark").font(.headline)
+                                    if let r = report {
+                                        StatusPill(
+                                            text: r.locationHints.isEmpty ? "符合约定" : "\(r.locationHints.count) 项",
+                                            tone: r.locationHints.isEmpty ? .healthy : .caution
+                                        )
+                                    }
+                                    Spacer()
+                                }
                                 if let r = report { findings(r.locationHints, "已检查的位置符合约定") }
                                 else { Text("等待统计").foregroundStyle(.secondary) }
                             }
@@ -258,15 +306,19 @@ struct LocalFilesPage: View {
                                 Divider()
                                 if let rules {
                                     DisclosureGroup("清理规则   ·   已开 \(LocalStore.rules.filter { rules[$0.0] != false }.count) / \(LocalStore.rules.count)", isExpanded: $expanded) {
-                                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
-                                            ForEach(LocalStore.rules, id: \.0) { key, title in
-                                                Toggle(title, isOn: Binding(get: { rules[key] ?? true }, set: { value in
-                                                    self.rules = try? store.set(key, value)
-                                                })).toggleStyle(.switch).controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
-                                            }
-                                        }.padding(.vertical, 8)
-                                        Text("更改从下次整理起生效").font(.caption).foregroundStyle(.secondary)
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                                                ForEach(LocalStore.rules, id: \.0) { key, title in
+                                                    Toggle(title, isOn: Binding(get: { rules[key] ?? true }, set: { value in
+                                                        self.rules = try? store.set(key, value)
+                                                    })).toggleStyle(.switch).controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+                                                }
+                                            }.padding(.vertical, 8)
+                                            Text("更改从下次整理起生效").font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 } else {
                                     Text("规则设置无法读取或保存，请检查后重新打开。").foregroundStyle(Tone.caution.foreground)
                                 }
@@ -279,11 +331,12 @@ struct LocalFilesPage: View {
                 }
             }
         }
-        .task(id: phase) {
-            repeat {
+        .task(id: active) {
+            guard active else { return }
+            while !Task.isCancelled {
                 reload()
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
-            } while phase == .active
+            }
         }
         .alert("重新统计并替换起点？", isPresented: $confirm) {
             Button("取消", role: .cancel) {}

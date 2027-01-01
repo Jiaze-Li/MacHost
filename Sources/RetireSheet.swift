@@ -150,7 +150,16 @@ struct RetireSheet: View {
         if let supplied = plan.supplied, !supplied.isEmpty { section("插件文件里提到它，改了也会被更新覆盖，不影响退役", supplied) }
         if !plan.unclear.isEmpty {
             DisclosureGroup("只是同一个词，没有算作引用 · \(plan.unclear.count)") {
-                ForEach(plan.unclear, id: \.self) { Text($0.path + "\n" + ($0.text ?? "")).font(.caption).textSelection(.enabled) }
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(plan.unclear, id: \.self) {
+                        Text($0.path + "\n" + ($0.text ?? ""))
+                            .font(.caption)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .padding(.top, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         if let records = plan.records {
