@@ -12,7 +12,7 @@ struct OperationsPage: View {
     }
 }
 
-private struct OperationsList: View {
+struct OperationsList: View {
     @Environment(\.scenePhase) private var phase
     let area: OperationArea
     @State private var report: Operations?

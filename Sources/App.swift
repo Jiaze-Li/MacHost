@@ -112,107 +112,242 @@ enum Main {
 struct Viewer: App {
     var body: some Scene {
         Window("MacHost", id: "overview") {
-            Dashboard().frame(minWidth: 900, minHeight: 600)
-        }.defaultSize(width: 1100, height: 790)
+            Dashboard().frame(minWidth: 960, minHeight: 640)
+        }.defaultSize(width: 1120, height: 760)
     }
 }
 
 struct Dashboard: View {
     @State private var summary: HomeSummary?
     @State private var reload = 0
+    @StateObject private var nav = AppNavigation()
     @StateObject private var resources = ResourceModel()
     @StateObject private var model = Model()
     @StateObject private var files = FileProtectionModel()
+    @StateObject private var cardController = DesktopCardControllerBox()
     @Environment(\.scenePhase) var phase
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack {
-                DashboardPicker(model: files)
-                Spacer()
-                if files.section == .home {
-                    Button("刷新", systemImage: "arrow.clockwise") {
-                        reload += 1
-                        Task { await model.refresh() }
-                    }.keyboardShortcut("r")
-                } else if files.section == .operations {
-                    Text("按需核对本机环境").foregroundStyle(.secondary)
-                } else if files.section == .local {
-                    Text("本机统计 · 每天 11:15").foregroundStyle(.secondary)
-                } else if files.section == .resources {
-                    Text("技能管理 · 只读预览").foregroundStyle(.secondary)
-                } else if files.showingFiles {
-                    Label("磁盘空间保护 · " + model.disk.displayed(at: Date()).title, systemImage: "shield")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(ProcessInfo.processInfo.operatingSystemVersionString).layoutPriority(-1).lineLimit(1)
-                    Text("内存 \(ProcessInfo.processInfo.physicalMemory >> 30) GB")
-                    Text("清单更新于 \(model.updated.formatted(date: .omitted, time: .standard))").foregroundStyle(.secondary)
-                    Button(model.loading ? "采集中…" : "刷新", systemImage: "arrow.clockwise") {
-                        Task { await model.refresh() }
-                    }.keyboardShortcut("r").disabled(model.loading)
-                }
+    private func desktopCardView() -> DesktopCardView {
+        DesktopCardView(
+            status: model.disk.displayed(at: Date()),
+            overview: model.overview,
+            files: files,
+            resources: resources,
+            summary: summary,
+            onDesktop: cardController.controller.onDesktop,
+            onRefresh: {
+                reload += 1
+                Task { await model.refresh(); await files.refresh(); await resources.refresh() }
+            },
+            onOpen: { target in
+                nav.section = target
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first { $0.title == "MacHost" }?.makeKeyAndOrderFront(nil)
+            },
+            onToggleLayer: {
+                cardController.controller.toggleLayer()
+                cardController.controller.update(desktopCardView())
+            },
+            onHide: {
+                nav.showDesktopCard = false
+                cardController.controller.hide()
             }
-            if files.section == .home {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if let snapshot = model.overview {
-                            DiskPanel(snapshot: snapshot, status: model.disk)
-                            if !snapshot.warnings.isEmpty {
-                                Text(Set(snapshot.warnings).sorted().joined(separator: " · ")).foregroundStyle(.orange)
-                            }
-                        } else {
-                            Text("磁盘空间保护 · " + model.disk.displayed(at: Date()).title)
-                        }
-                        HomeDetails(files: files, resources: resources, summary: summary, jobs: model.overview?.jobs) {
-                            model.query = ""
-                            model.filter = nil
-                            model.page = .other
-                        }
-                    }
-                }.task(id: reload) { await resources.refresh() }
-                .task(id: phase == .active ? reload : -1) {
-                    guard phase == .active else { return }
-                    while !Task.isCancelled {
-                        summary = await Task.detached(priority: .utility) { HomeSummary() }.value
-                        await files.refresh()
-                        do { try await Task.sleep(for: .seconds(60)) } catch { break }
-                    }
-                }
-            } else if files.section == .operations {
-                OperationsPage()
-            } else if files.section == .local {
-                LocalFilesPage()
-            } else if files.section == .resources {
-                ResourcePage(model: resources)
-            } else if files.showingFiles {
-                FileProtectionPage(model: files).task(id: phase) {
-                    guard phase == .active else { return }
-                    while !Task.isCancelled {
-                        await files.refresh()
-                        do { try await Task.sleep(for: .seconds(60)) } catch { break }
-                    }
-                }
+        )
+    }
+
+    private func syncDesktopCard() {
+        if nav.showDesktopCard {
+            if cardController.controller.isVisible {
+                cardController.controller.update(desktopCardView())
             } else {
-                OverviewPage(model: model)
+                cardController.controller.show { desktopCardView() }
             }
-        }.padding(20)
-        .onChange(of: files.section) {
-            if files.section != .home && files.section != .resources { resources.stop() }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            mainPane
+        }
+        .background(Tone.canvas)
+        .sheet(isPresented: $nav.showMigration) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("换机核对").font(.title2.bold())
+                    Spacer()
+                    Button("完成") { nav.showMigration = false }
+                }
+                OperationsList(area: .migration)
+            }
+            .padding(20)
+            .frame(minWidth: 780, minHeight: 540)
+        }
+        .onChange(of: nav.section) {
+            if nav.section != .home && nav.section != .skills { resources.stop() }
+        }
+        .onChange(of: nav.showDesktopCard) { _, show in
+            if show { cardController.controller.show { desktopCardView() } }
+            else { cardController.controller.hide() }
         }
         .onDisappear { resources.stop() }
         .task {
             for await status in DiskStatus.updates() {
                 model.disk = status
+                syncDesktopCard()
             }
-        }.task {
+        }
+        .task {
             await model.refresh()
+            syncDesktopCard()
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(10)) } catch { break }
-                if phase == .active { await model.refresh() }
+                if phase == .active {
+                    await model.refresh()
+                    syncDesktopCard()
+                }
             }
-        }.onChange(of: phase) {
-            if phase == .active { Task { await model.refresh() } }
+        }
+        .onChange(of: phase) {
+            if phase == .active { Task { await model.refresh(); syncDesktopCard() } }
         }
     }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(Tone.healthy.background)
+                        .frame(width: 30, height: 30)
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Tone.healthy.foreground)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("MacHost").font(.system(size: 15, weight: .semibold))
+                    Text("macOS Utility").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
+            ForEach(AppSection.allCases) { item in
+                let selected = nav.section == item
+                Button {
+                    nav.section = item
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 14, weight: selected ? .semibold : .regular))
+                            .frame(width: 18)
+                        Text(item.title)
+                            .font(.callout.weight(selected ? .semibold : .regular))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .foregroundStyle(selected ? Tone.healthy.foreground : .primary)
+                    .background(selected ? Tone.healthy.background : .clear, in: RoundedRectangle(cornerRadius: 9))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer()
+
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let disk = model.disk.displayed(at: context.date)
+                let ok = disk.verified && !disk.caution
+                let time = Date().formatted(.dateTime.hour().minute())
+                StatusPill(
+                    text: ok ? "心跳正常 · \(time)" : "\(disk.title) · \(time)",
+                    tone: ok ? .healthy : .caution
+                )
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 14)
+        }
+        .padding(.horizontal, 8)
+        .frame(width: 212)
+        .background(Color.primary.opacity(0.025))
+    }
+
+    private var mainPane: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(nav.section.title).font(.title2.bold())
+                    Text(nav.section.subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if nav.section == .home || nav.section == .protection {
+                    Button("刷新", systemImage: "arrow.clockwise") {
+                        reload += 1
+                        Task { await model.refresh(); await files.refresh(); syncDesktopCard() }
+                    }.keyboardShortcut("r")
+                }
+                Button {
+                    nav.showDesktopCard.toggle()
+                } label: {
+                    Label(nav.showDesktopCard ? "隐藏小卡片" : "桌面小卡片", systemImage: "rectangle.on.rectangle")
+                }
+                .controlSize(.regular)
+
+                Menu {
+                    Button("换机核对…") { nav.showMigration = true }
+                    Divider()
+                    Button(cardController.controller.onDesktop ? "小卡片取消置底桌面层" : "小卡片放在桌面层") {
+                        cardController.controller.toggleLayer()
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 26)
+            }
+
+            switch nav.section {
+            case .home:
+                HomePage(nav: nav, files: files, resources: resources, model: model, summary: summary)
+                    .task(id: reload) { await resources.refresh(); syncDesktopCard() }
+                    .task(id: phase == .active ? reload : -1) {
+                        guard phase == .active else { return }
+                        while !Task.isCancelled {
+                            summary = await Task.detached(priority: .utility) { HomeSummary() }.value
+                            await files.refresh()
+                            syncDesktopCard()
+                            do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                        }
+                    }
+            case .protection:
+                FileProtectionPage(model: files, disk: model.disk, overview: model.overview)
+                    .task(id: phase) {
+                        guard phase == .active else { return }
+                        while !Task.isCancelled {
+                            await files.refresh()
+                            syncDesktopCard()
+                            do { try await Task.sleep(for: .seconds(60)) } catch { break }
+                        }
+                    }
+            case .automation:
+                AutomationPage(tab: $nav.automationTab, model: model)
+            case .storage:
+                LocalFilesPage(tab: $nav.storageTab)
+            case .skills:
+                ResourcePage(model: resources)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+@MainActor private final class DesktopCardControllerBox: ObservableObject {
+    let controller = DesktopCardController()
 }

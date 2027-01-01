@@ -65,8 +65,12 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
     enum Filter: String, CaseIterable {
         case all = "全部", issues = "冲突或断链", duplicates = "独立副本", shared = "共享引用", disabled = "已停用"
     }
+    enum ClientFilter: String, CaseIterable {
+        case all = "全部", claude = "Claude", codex = "Codex", agy = "agy", gemini = "Gemini", opencode = "OpenCode"
+    }
     @Published var query = ""
     @Published var filter = Filter.all
+    @Published var clientFilter = ClientFilter.all
     @Published var report: ResourceReport?
     @Published var warning = ""
     @Published var loading = false
@@ -95,6 +99,38 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
             return rest.range(of: "/.").map { "项目 " + URL(fileURLWithPath: String(rest[..<$0.lowerBound])).lastPathComponent }
         })).sorted()
     }
+    func clientTags(_ name: String) -> [String] {
+        var tags = Set<String>()
+        for label in users(name) {
+            if label == "Codex 与 agy 共用" {
+                tags.insert("Codex")
+                tags.insert("agy")
+            } else if label == "Gemini 与 agy" {
+                tags.insert("Gemini")
+                tags.insert("agy")
+            } else if label == "Codex API" {
+                tags.insert("Codex")
+            } else if !label.hasPrefix("项目 ") {
+                tags.insert(label)
+            }
+        }
+        let order = ["Claude", "Codex", "agy", "Gemini", "OpenCode", "OpenClaw"]
+        return tags.sorted { a, b in
+            let ia = order.firstIndex(of: a) ?? 99
+            let ib = order.firstIndex(of: b) ?? 99
+            return ia == ib ? a < b : ia < ib
+        }
+    }
+    func count(for client: ClientFilter) -> Int {
+        let all = report?.skills ?? []
+        guard client != .all else { return all.count }
+        return all.filter { clientTags($0.name).contains(client.rawValue) }.count
+    }
+    var issueCount: Int {
+        (report?.skills ?? []).filter {
+            $0.conflict || $0.collision || ["variant", "unchecked"].contains($0.duplicate) || $0.status == "dangling"
+        }.count
+    }
     func callers(_ name: String) -> [ResourceReport.Reference] { (report?.references ?? []).filter { $0.name == name } }
     func needs(_ name: String) -> [String] {
         Array(Set((report?.references ?? []).filter { $0.skill == name }.map(\.name))).sorted()
@@ -103,6 +139,7 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
 
     var rows: [ResourceReport.Skill] {
         (report?.skills ?? []).filter { row in
+            if clientFilter != .all && !clientTags(row.name).contains(clientFilter.rawValue) { return false }
             switch filter {
             case .issues: if !row.conflict && !row.collision && !["variant", "unchecked"].contains(row.duplicate) && row.status != "dangling" { return false }
             case .duplicates: if row.duplicate != "copy" { return false }
@@ -219,74 +256,143 @@ private let inventoryChanged = Notification.Name("MacHost.inventoryChanged")
 
 struct ResourcePage: View {
     @ObservedObject var model: ResourceModel
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("技能与来源").font(.title2.bold())
+            // Top bar: search + refresh + de-emphasized Codex probe
+            HStack(spacing: 10) {
+                TextField("搜索技能、正本或路径", text: $model.query)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(maxWidth: 320)
                 Spacer()
                 if model.loading { ProgressView().controlSize(.small) }
                 Button("刷新", systemImage: "arrow.clockwise") { Task { await model.refresh(traces: true) } }
-                Button("核对 Codex") { Task { await model.refresh(codex: true) } }.buttonStyle(.borderedProminent)
+                Button("实测 Codex 启用态") { Task { await model.refresh(codex: true) } }
+                    .buttonStyle(.bordered)
             }.disabled(model.loading)
-            if !model.warning.isEmpty { Text(model.warning).foregroundStyle(.orange) }
+
+            if !model.warning.isEmpty { Text(model.warning).foregroundStyle(Tone.caution.foreground) }
+
             if let report = model.report {
-                HStack {
-                    Text("入口文件 \(report.definitions)   ·   独立副本 \(report.copies) 组   ·   断链 \(report.skills.filter { $0.status == "dangling" }.count)")
+                // Multi-client filter bar
+                HStack(spacing: 8) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(ResourceModel.ClientFilter.allCases, id: \.self) { client in
+                                let selected = model.clientFilter == client
+                                let n = model.count(for: client)
+                                Button {
+                                    model.clientFilter = client
+                                } label: {
+                                    Text("\(client.rawValue) \(n)")
+                                        .font(.caption.weight(.medium).monospacedDigit())
+                                        .foregroundStyle(selected ? Color(nsColor: .windowBackgroundColor) : .primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(selected ? Color.primary : Color.primary.opacity(0.06), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     Spacer()
-                    Text("Codex 启用 " + (report.enabled.map(String.init) ?? "未核对") + "   ·   重复启用 " + (report.collisions.map { String($0.count) } ?? "未核对"))
-                        .foregroundStyle(report.collisions?.isEmpty == false ? Color.red : Color.primary)
-                }.monospacedDigit()
-                if report.unchecked > 0 {
-                    Text("有 \(report.unchecked) 个目录未完成比对，请查看提示。").foregroundStyle(.orange)
+                    Button {
+                        model.filter = model.filter == .issues ? .all : .issues
+                    } label: {
+                        StatusPill(
+                            text: "仅看冲突或断链 (\(model.issueCount))",
+                            tone: model.filter == .issues ? .caution : (model.issueCount > 0 ? .caution : .neutral)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    Menu {
+                        ForEach(ResourceModel.Filter.allCases, id: \.self) { f in
+                            Button(f.rawValue + (model.filter == f ? " ✓" : "")) { model.filter = f }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease.circle")
+                            .foregroundStyle(model.filter == .all ? Color.secondary : Tone.accentTeal)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .frame(width: 24)
                 }
-                if let retired = report.retired, !retired.isEmpty {
-                    HStack {
-                        Text("退役名单").foregroundStyle(.secondary)
-                        ForEach(retired.keys.sorted(), id: \.self) { name in
-                            let left = retired[name]!
-                            Button(name + (left.bodies + left.references == 0 ? (report.unreadable?.isEmpty == false ? " 0 处，未查全" : " 已退役") : " 又出现 \(left.bodies + left.references) 处")) {
-                                model.retire(name)
-                            }.foregroundStyle(left.bodies + left.references == 0 ? Color.secondary : Color.red)
+
+                // Compact summary strip
+                HStack(spacing: 10) {
+                    Text("入口文件 \(report.definitions)  ·  独立副本 \(report.copies) 组  ·  断链 \(report.skills.filter { $0.status == "dangling" }.count)  ·  Codex 实测启用 \(report.enabled.map(String.init) ?? "未核对")  ·  重复启用 \(report.collisions.map { String($0.count) } ?? "未核对")")
+                        .font(.caption)
+                        .foregroundStyle(report.collisions?.isEmpty == false ? Tone.critical.foreground : .secondary)
+                        .monospacedDigit()
+                    Spacer()
+                    Text("显示 \(model.rows.count) / \(report.skills.count)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                if report.unchecked > 0 {
+                    Text("有 \(report.unchecked) 个目录未完成比对，请查看提示。").font(.caption).foregroundStyle(Tone.caution.foreground)
+                }
+                if let missed = report.unreadable, !missed.isEmpty {
+                    Text("有 \(missed.count) 个位置没有权限或未下载，没有查到。").font(.caption).foregroundStyle(Tone.caution.foreground)
+                        .help(missed.joined(separator: "\n"))
+                }
+
+                // Main skill inventory card
+                let rows = model.rows
+                ScrollView {
+                    SurfaceCard(padding: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(rows.filter { $0.package == nil }, id: \.target) { row in
+                                item(row, report)
+                                Divider()
+                            }
+                            let bundles = Dictionary(grouping: rows.filter { $0.package != nil }, by: { $0.package! })
+                            ForEach(bundles.keys.sorted(), id: \.self) { name in
+                                DisclosureGroup {
+                                    ForEach(bundles[name]!, id: \.target) { item($0, report) }
+                                } label: {
+                                    HStack {
+                                        Text("插件 " + name).fontWeight(.medium)
+                                        Text("\(bundles[name]!.count) 个技能").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                                .padding(.vertical, 4)
+                                Divider()
+                            }
                         }
                     }
                 }
-                if let missed = report.unreadable, !missed.isEmpty {
-                    Text("有 \(missed.count) 个位置没有权限或未下载，没有查到。").foregroundStyle(.orange).help(missed.joined(separator: "\n"))
-                }
-                HStack {
-                    Picker("筛选", selection: $model.filter) {
-                        ForEach(ResourceModel.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented).labelsHidden()
-                    TextField("搜索技能、来源或路径", text: $model.query).textFieldStyle(.roundedBorder).frame(width: 215)
-                }
-                let rows = model.rows
-                Text("显示 \(rows.count) / \(report.skills.count) 项（合并共享链接）").foregroundStyle(.secondary)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(rows.filter { $0.package == nil }, id: \.target) { row in
-                            item(row, report)
-                            Divider()
-                        }
-                        // Plugins and system bundles are managed whole.
-                        let bundles = Dictionary(grouping: rows.filter { $0.package != nil }, by: { $0.package! })
-                        ForEach(bundles.keys.sorted(), id: \.self) { name in
-                            DisclosureGroup {
-                                ForEach(bundles[name]!, id: \.target) { item($0, report) }
-                            } label: {
-                                Text("插件 " + name).fontWeight(.medium)
-                                Text("\(bundles[name]!.count) 个技能").foregroundStyle(.secondary)
+
+                // Collapsible retired bar & alerts
+                if let retired = report.retired, !retired.isEmpty {
+                    HStack {
+                        Text("退役名单 (\(retired.count))").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        ForEach(retired.keys.sorted(), id: \.self) { name in
+                            let left = retired[name]!
+                            let total = left.bodies + left.references
+                            Button(name + (total == 0 ? (report.unreadable?.isEmpty == false ? " 0 处 · 未查全" : " 已退役") : " 残留 \(total) 处")) {
+                                model.retire(name)
                             }
-                            Divider()
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(total == 0 ? Color.secondary : Tone.critical.foreground)
                         }
-                    }.padding(10)
-                }.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        Spacer()
+                    }
+                }
+
                 DisclosureGroup("上次对比与提示") {
                     ScrollView {
                         Text((report.alerts + (report.added ?? []).map { "+ " + $0 } +
                               (report.changed ?? []).map { "~ " + $0 } + (report.removed ?? []).map { "− " + $0 })
-                             .joined(separator: "\n")).textSelection(.enabled)
+                             .joined(separator: "\n"))
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
                     }.frame(maxHeight: 90)
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }.task { await model.refresh(traces: true) }
@@ -300,25 +406,39 @@ struct ResourcePage: View {
         }
     }
 
+    private func statusInfo(_ row: ResourceReport.Skill) -> (String, Tone) {
+        if row.collision { return ("重复启用", .critical) }
+        if row.status == "dangling" { return ("断链", .critical) }
+        if row.conflict || row.duplicate == "variant" { return ("同名异版", .caution) }
+        if row.duplicate == "copy" { return ("独立副本", .caution) }
+        if row.duplicate == "unchecked" { return ("未比对", .caution) }
+        if row.status == "disabled" { return ("已停用", .neutral) }
+        if row.status == "active" { return ("已对齐 · Codex", .healthy) }
+        return ("已对齐", .healthy)
+    }
+
     private func item(_ row: ResourceReport.Skill, _ report: ResourceReport) -> some View {
-        let users = model.users(row.name), callers = model.callers(row.name), needs = model.needs(row.name)
+        let tags = model.clientTags(row.name)
+        let callers = model.callers(row.name), needs = model.needs(row.name)
         let installed = row.entries.contains { report.records[$0]?.lock_hint != nil }
+        let badge = statusInfo(row)
         return DisclosureGroup {
             VStack(alignment: .leading, spacing: 4) {
-                Text("正本   " + row.target).textSelection(.enabled)
+                Text("正本   " + row.target).font(.caption.monospaced()).textSelection(.enabled)
                 ForEach(row.entries, id: \.self) { key in
                     if let entry = report.records[key] {
                         Text(key + (row.disabled.contains(key) ? " · 已停用" : "") + "   " + entry.path)
-                        if let hint = entry.lock_hint { Text("安装记录 · " + hint) }
+                            .font(.caption)
+                        if let hint = entry.lock_hint { Text("安装记录 · " + hint).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
                 ForEach((report.places?[row.name] ?? []).filter { place in
                     row.package == nil && place + "/SKILL.md" != row.target
                         && !row.entries.contains { report.records[$0]?.path == place }
-                }, id: \.self) { Text("另有一处   " + $0).textSelection(.enabled) }
+                }, id: \.self) { Text("另有一处   " + $0).font(.caption).textSelection(.enabled) }
                 if row.package == nil {
-                    if !needs.isEmpty { Text("它会调用   " + needs.joined(separator: "、")) }
-                    ForEach(callers, id: \.self) { Text("被引用   " + $0.path + "\n" + $0.text).textSelection(.enabled) }
+                    if !needs.isEmpty { Text("它会调用   " + needs.joined(separator: "、")).font(.caption) }
+                    ForEach(callers, id: \.self) { Text("被引用   " + $0.path + "\n" + $0.text).font(.caption).textSelection(.enabled) }
                 }
                 HStack {
                     Button("在访达中显示") {
@@ -326,22 +446,47 @@ struct ResourcePage: View {
                     }
                     if row.package == nil { Button("退役…") { model.retire(row.name) } }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+                .controlSize(.small)
+                .padding(.top, 4)
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            HStack {
-                Text(row.name).fontWeight(.medium)
-                if row.conflict || row.duplicate == "variant" { Text("同名异版").foregroundStyle(.orange) }
-                if row.package == nil {
-                    Text(users.joined(separator: "、")).foregroundStyle(.secondary)
-                    if !callers.isEmpty { Text("被引用 \(Set(callers.map(\.path)).count)").foregroundStyle(.secondary) }
-                    if row.source != "personal" && !installed && row.status != "dangling" { Text("正本不在 skills 仓库").foregroundStyle(.orange) }
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.name).font(.callout.weight(.semibold))
+                    Text(row.target)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                Spacer()
-                if row.duplicate == "copy" { Text("独立副本").foregroundStyle(.orange) }
-                if row.duplicate == "unchecked" { Text("未比对").foregroundStyle(.orange) }
-                if row.collision { Text("重复启用").foregroundStyle(.red) }
-                Text(["active":"Codex 启用","unknown":"未核实","disabled":"已停用","dangling":"断链","unmapped":"未登记启用"][row.status] ?? "未核实")
-            }.padding(.vertical, 4)
+                .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
+
+                if row.package == nil {
+                    HStack(spacing: 4) {
+                        ForEach(tags, id: \.self) { ClientBadge(name: $0) }
+                        if !callers.isEmpty {
+                            Text("引用 \(Set(callers.map(\.path)).count)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(minWidth: 160, alignment: .leading)
+                    if row.source != "personal" && !installed && row.status != "dangling" {
+                        Text("不在 skills 仓库").font(.caption2).foregroundStyle(Tone.caution.foreground)
+                    }
+                }
+
+                StatusPill(text: badge.0, tone: badge.1)
+                if row.package == nil {
+                    Button("退役…") { model.retire(row.name) }
+                        .font(.caption)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 6)
         }
     }
 }

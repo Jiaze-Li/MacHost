@@ -94,6 +94,7 @@ struct LocalStore {
 }
 
 struct LocalFilesPage: View {
+    @Binding var tab: StorageTab
     private let store = LocalStore()
     @State private var report: FileReport?
     @State private var history: [TidyRun] = []
@@ -105,6 +106,10 @@ struct LocalFilesPage: View {
     @State private var confirm = false
     @State private var expanded = false
     @Environment(\.scenePhase) private var phase
+
+    init(tab: Binding<StorageTab> = .constant(.growth)) {
+        _tab = tab
+    }
 
     private func stamp(_ time: Double) -> String {
         Date(timeIntervalSince1970: time).formatted(.dateTime.month().day().hour().minute())
@@ -130,113 +135,155 @@ struct LocalFilesPage: View {
         }
     }
 
-    private func card<Content: View>(_ title: String, _ icon: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon).font(.title3.bold()).foregroundStyle(.primary)
-            content()
-        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.background, in: RoundedRectangle(cornerRadius: 12))
-    }
-
     @ViewBuilder private func findings(_ rows: [String], _ empty: String) -> some View {
         if rows.isEmpty {
-            Label(empty, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            Label(empty, systemImage: "checkmark.circle.fill").foregroundStyle(Tone.healthy.foreground)
         } else {
-            ForEach(rows.indices.prefix(3), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
-            if rows.count > 3 {
-                DisclosureGroup("另有 \(rows.count - 3) 项") {
-                    ForEach(rows.indices.dropFirst(3), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
+            ForEach(rows.indices.prefix(5), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
+            if rows.count > 5 {
+                DisclosureGroup("另有 \(rows.count - 5) 项") {
+                    ForEach(rows.indices.dropFirst(5), id: \.self) { Text(rows[$0]).textSelection(.enabled) }
                 }
             }
         }
     }
 
+    private var scanHeader: some View {
+        HStack {
+            if let r = report {
+                Text("统计于 \(stamp(r.time))   ·   \(r.count) 个文件").foregroundStyle(.secondary)
+                if r.skipped > 0 { StatusPill(text: "\(r.skipped) 处未能读取", tone: .caution) }
+                if Date().timeIntervalSince1970 - r.time > 90000 {
+                    StatusPill(text: "统计已过期", tone: .caution)
+                }
+            } else {
+                StatusPill(text: "暂无可用统计", tone: .caution)
+            }
+            Spacer()
+            if scanning { ProgressView().controlSize(.small) }
+            Button(scanning ? "统计中…" : "重新统计") { scan(reset: false) }.disabled(scanning)
+        }
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    if let r = report {
-                        Text("统计于 \(stamp(r.time))   ·   \(r.count) 个文件").foregroundStyle(.secondary)
-                        if r.skipped > 0 { Text("\(r.skipped) 处未能读取").foregroundStyle(.orange) }
-                        if Date().timeIntervalSince1970 - r.time > 90000 {
-                            Text("统计已过期").foregroundStyle(.orange)
-                        }
-                    } else { Text("暂无可用统计").foregroundStyle(.orange) }
-                    Spacer()
-                    if scanning { ProgressView().controlSize(.small) }
-                    Button(scanning ? "统计中…" : "重新统计") { scan(reset: false) }.disabled(scanning)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Picker("空间与文件", selection: $tab) {
+                    ForEach(StorageTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                if failure { Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(.orange) }
-                card("位置与来源待核实", "folder.badge.questionmark") {
-                    if let r = report { findings(r.locationHints, "已检查的位置符合约定") }
-                    else { Text("等待统计") }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 380)
+                Spacer()
+                if tab == .growth || tab == .locations {
+                    Text("每天 11:15 自动统计").font(.caption).foregroundStyle(.secondary)
+                } else if tab == .tidy {
+                    Text("每天 10:30 · " + (enabled ? "自动清理开启" : "仅预览")).font(.caption).foregroundStyle(.secondary)
                 }
-                card("最近多了什么", "chart.line.uptrend.xyaxis") {
-                    HStack {
-                        if let r = report {
-                            Text("起点 \(stamp(r.start))   ·   每天 11:15 统计，恢复完整读取或同范围可用空间创新高时更新起点").foregroundStyle(.secondary)
+            }
+
+            if tab == .development {
+                OperationsList(area: .development)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if tab == .growth || tab == .locations {
+                            scanHeader
+                            if failure { Text("统计未完成，请核对文件约定和目录访问权限。").foregroundStyle(Tone.caution.foreground) }
                         }
-                        Spacer()
-                        Button("设为新起点") { confirm = true }.disabled(scanning)
-                    }
-                    if let r = report {
-                        if let summary = r.spaceSummary {
-                            Text(summary).monospacedDigit()
-                            Text("未归因 = 卷可用空间减少量 − 扫描范围内的净增长，可为负。下方按新增占用列出前 100 项。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        } else { Text("下次统计将建立空间基线").foregroundStyle(.secondary) }
-                        DisclosureGroup("统计范围与排除项") {
-                            Text("只统计主目录内同卷的本地普通文件，按分配块估算。跳过云盘和占位文件、钥匙串、邮件、信息、废纸篓、.ssh、.gnupg、.aws、LaunchServices 模板和 MacHost 状态目录。不跟随符号链接。")
-                            Text("未能读取只统计尝试读取时跳过的位置。主目录外的文件、快照和共享块也会影响卷可用空间。")
-                        }.font(.caption).foregroundStyle(.secondary)
-                        findings(r.growth, "没有明显增长")
-                    }
-                }
-                card("清理了什么", "sparkles") {
-                    HStack {
-                        Text("workspace-tidy   ·   每天 10:30   ·   " + (enabled ? "自动清理开启" : "仅预览")).foregroundStyle(.secondary)
-                        Spacer()
-                        if !history.isEmpty {
-                            Picker("记录", selection: $index) {
-                                ForEach(history.indices, id: \.self) { i in Text(stamp(history[i].time)).tag(i) }
-                            }.labelsHidden().fixedSize()
-                        }
-                    }
-                    if let latest = history.first, history.indices.contains(index) {
-                        if Date().timeIntervalSince1970 - latest.time > 90000 {
-                            Label("最近一天没有运行记录", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
-                        }
-                        let run = history[index]
-                        let changes = run.removed + (run.kept ?? [])
-                        HStack {
-                            Text(run.applied ? "清理及归档 \(changes.count) 项记录" : "预览 · 未执行")
-                            if run.applied { Text(ByteCountFormatter.string(fromByteCount: run.freed, countStyle: .file)) }
-                            if run.errors.isEmpty { Label("无报错", systemImage: "checkmark.circle").foregroundStyle(.green) }
-                        }
-                        ForEach(run.errors.indices, id: \.self) { Text(run.errors[$0]).foregroundStyle(.orange) }
-                        if !changes.isEmpty { findings(changes, "") }
-                    } else { Text("暂无可读的整理记录").foregroundStyle(.secondary) }
-                    Divider()
-                    if let rules {
-                        DisclosureGroup("清理规则   ·   已开 \(LocalStore.rules.filter { rules[$0.0] != false }.count) / \(LocalStore.rules.count)", isExpanded: $expanded) {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
-                                ForEach(LocalStore.rules, id: \.0) { key, title in
-                                    Toggle(title, isOn: Binding(get: { rules[key] ?? true }, set: { value in
-                                        self.rules = try? store.set(key, value)
-                                    })).toggleStyle(.switch).controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+                        switch tab {
+                        case .growth:
+                            SurfaceCard {
+                                HStack {
+                                    Label("最近多了什么", systemImage: "chart.line.uptrend.xyaxis").font(.headline)
+                                    Spacer()
+                                    if let r = report {
+                                        Text("起点 \(stamp(r.start))").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Button("设为新起点") { confirm = true }.disabled(scanning)
                                 }
-                            }.padding(.vertical, 8)
-                            Text("更改从下次整理起生效").foregroundStyle(.secondary)
+                                if let r = report {
+                                    if let summary = r.spaceSummary {
+                                        Text(summary).monospacedDigit()
+                                        Text("未归因 = 卷可用空间减少量 − 扫描范围内的净增长，可为负。下方按新增占用列出前 100 项。")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        Text("下次统计将建立空间基线").foregroundStyle(.secondary)
+                                    }
+                                    DisclosureGroup("统计范围与排除项") {
+                                        Text("只统计主目录内同卷的本地普通文件，按分配块估算。跳过云盘和占位文件、钥匙串、邮件、信息、废纸篓、.ssh、.gnupg、.aws、LaunchServices 模板和 MacHost 状态目录。不跟随符号链接。")
+                                        Text("未能读取只统计尝试读取时跳过的位置。主目录外的文件、快照和共享块也会影响卷可用空间。")
+                                    }.font(.caption).foregroundStyle(.secondary)
+                                    findings(r.growth, "没有明显增长")
+                                } else {
+                                    Text("等待统计").foregroundStyle(.secondary)
+                                }
+                            }
+                        case .locations:
+                            SurfaceCard {
+                                Label("位置与来源待核实", systemImage: "folder.badge.questionmark").font(.headline)
+                                if let r = report { findings(r.locationHints, "已检查的位置符合约定") }
+                                else { Text("等待统计").foregroundStyle(.secondary) }
+                            }
+                        case .tidy:
+                            SurfaceCard {
+                                HStack {
+                                    Label("workspace-tidy 整理记录", systemImage: "sparkles").font(.headline)
+                                    StatusPill(text: enabled ? "自动清理开启" : "仅预览", tone: enabled ? .healthy : .neutral)
+                                    Spacer()
+                                    if !history.isEmpty {
+                                        Picker("记录", selection: $index) {
+                                            ForEach(history.indices, id: \.self) { i in Text(stamp(history[i].time)).tag(i) }
+                                        }.labelsHidden().fixedSize()
+                                    }
+                                }
+                                if let latest = history.first, history.indices.contains(index) {
+                                    if Date().timeIntervalSince1970 - latest.time > 90000 {
+                                        Label("最近一天没有运行记录", systemImage: "clock.badge.exclamationmark").foregroundStyle(Tone.caution.foreground)
+                                    }
+                                    let run = history[index]
+                                    let changes = run.removed + (run.kept ?? [])
+                                    HStack {
+                                        Text(run.applied ? "清理及归档 \(changes.count) 项记录" : "预览 · 未执行")
+                                        if run.applied { Text(ByteCountFormatter.string(fromByteCount: run.freed, countStyle: .file)).monospacedDigit() }
+                                        if run.errors.isEmpty { StatusPill(text: "无报错", tone: .healthy) }
+                                    }
+                                    ForEach(run.errors.indices, id: \.self) { Text(run.errors[$0]).foregroundStyle(Tone.caution.foreground) }
+                                    if !changes.isEmpty { findings(changes, "") }
+                                } else {
+                                    Text("暂无可读的整理记录").foregroundStyle(.secondary)
+                                }
+                                Divider()
+                                if let rules {
+                                    DisclosureGroup("清理规则   ·   已开 \(LocalStore.rules.filter { rules[$0.0] != false }.count) / \(LocalStore.rules.count)", isExpanded: $expanded) {
+                                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 12) {
+                                            ForEach(LocalStore.rules, id: \.0) { key, title in
+                                                Toggle(title, isOn: Binding(get: { rules[key] ?? true }, set: { value in
+                                                    self.rules = try? store.set(key, value)
+                                                })).toggleStyle(.switch).controlSize(.small).frame(maxWidth: .infinity, alignment: .leading)
+                                            }
+                                        }.padding(.vertical, 8)
+                                        Text("更改从下次整理起生效").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text("规则设置无法读取或保存，请检查后重新打开。").foregroundStyle(Tone.caution.foreground)
+                                }
+                            }
+                        case .development:
+                            EmptyView()
                         }
-                    } else { Text("规则设置无法读取或保存，请检查后重新打开。").foregroundStyle(.orange) }
+                    }
+                    .padding(2)
                 }
-            }.padding(4)
-        }.task(id: phase) {
+            }
+        }
+        .task(id: phase) {
             repeat {
                 reload()
                 do { try await Task.sleep(for: .seconds(60)) } catch { break }
             } while phase == .active
-        }.alert("重新统计并替换起点？", isPresented: $confirm) {
+        }
+        .alert("重新统计并替换起点？", isPresented: $confirm) {
             Button("取消", role: .cancel) {}
             Button("设为新起点") { scan(reset: true) }
         } message: { Text("将从本次可用空间重新计算最佳值。仅保留上一版起点备份。") }
