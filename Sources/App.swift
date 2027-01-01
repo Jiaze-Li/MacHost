@@ -156,7 +156,7 @@ enum Main {
         Task {
             await model.refresh()
             await files.refresh()
-            await resources.refresh()
+            await resources.refresh(traces: nav.section == .skills)
             summary = await Task.detached(priority: .utility) { HomeSummary() }.value
         }
     }
@@ -349,12 +349,15 @@ private struct LiveDesktopCardView: View {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
+        Task { await store.resources.refresh(traces: store.nav.section == .skills) }
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func windowWillClose(_ notification: Notification) {
         if notification.object as? NSWindow === mainWindow {
-            store.resources.stop()
+            if !cardController.isVisible {
+                store.resources.stop()
+            }
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -411,7 +414,11 @@ struct Dashboard: View {
             .frame(minWidth: 780, minHeight: 540)
         }
         .onChange(of: nav.section) {
-            if nav.section != .home && nav.section != .skills { resources.stop() }
+            if nav.section == .home || nav.section == .skills {
+                Task { await resources.refresh(traces: nav.section == .skills) }
+            } else if !nav.showDesktopCard {
+                resources.stop()
+            }
         }
     }
 
