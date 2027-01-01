@@ -3,6 +3,7 @@ import SwiftUI
 struct AutomationPage: View {
     @Binding var tab: AutomationTab
     @ObservedObject var model: Model
+    var active: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -14,7 +15,7 @@ struct AutomationPage: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 260)
+                .fixedSize()
                 Spacer()
                 if tab == .live {
                     Text("前台每 10 秒刷新 · 解释器 \(model.processes.rows.filter(\.interpreter).count) 个")
@@ -24,7 +25,7 @@ struct AutomationPage: View {
                 }
             }
             if tab == .inventory {
-                OperationsList(area: .automation)
+                OperationsList(area: .automation, active: active)
             } else {
                 LiveProcessesView(model: model)
             }

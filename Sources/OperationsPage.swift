@@ -13,8 +13,8 @@ struct OperationsPage: View {
 }
 
 struct OperationsList: View {
-    @Environment(\.scenePhase) private var phase
     let area: OperationArea
+    var active: Bool = true
     @State private var report: Operations?
     @State private var search = ""
     @State private var group = ""
@@ -95,15 +95,15 @@ struct OperationsList: View {
     private var commands: some View {
         HStack {
             if area == .automation {
-                Text(group.isEmpty ? "全部记录" : group).font(.title2.bold())
+                Text(group.isEmpty ? "全部记录" : group).font(.headline)
                 if let report {
                     let count = report.visible(group: group, search: search, differences: false).count
                     if group != Operations.history {
-                        Text("\(count) 条").foregroundStyle(.secondary).monospacedDigit()
+                        Text("\(count) 条").font(.callout).foregroundStyle(.secondary).monospacedDigit()
                     }
                 }
             } else {
-                Text(compared.map { "对比 · " + $0 } ?? area.rawValue).font(.title2.bold()).lineLimit(1)
+                Text(compared.map { "对比 · " + $0 } ?? area.rawValue).font(.headline).lineLimit(1)
             }
             Spacer()
             if area == .automation {
@@ -141,6 +141,12 @@ struct OperationsList: View {
             }
             if rows.isEmpty {
                 ContentUnavailableView("没有匹配记录", systemImage: "tray")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                    )
             } else {
                 List(rows.indices, id: \.self) { i in
                     let row = rows[i]
@@ -152,10 +158,18 @@ struct OperationsList: View {
                         }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         VStack(alignment: .trailing, spacing: 6) {
                             if let bytes = row.bytes { Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).font(.headline) }
-                            Text(row.state).foregroundStyle(["待核实", "本机未见", "有变化", "占用未知"].contains(row.state) ? Color.orange : Color.secondary)
+                            Text(row.state).foregroundStyle(["待核实", "本机未见", "有变化", "占用未知"].contains(row.state) ? Tone.caution.foreground : Color.secondary)
                         }
                     }.padding(.vertical, 6)
-                }.listStyle(.inset(alternatesRowBackgrounds: true))
+                }
+                .listStyle(.inset(alternatesRowBackgrounds: true))
+                .scrollContentBackground(.hidden)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
     }
@@ -180,8 +194,8 @@ struct OperationsList: View {
                 }
             }
             Spacer(minLength: 0)
-        }.task(id: area == .automation && phase != .active ? -1 : revision) {
-            guard area != .automation || phase == .active else { return }
+        }.task(id: area == .automation && !active ? -1 : revision) {
+            guard area != .automation || active else { return }
             if !applying { await refresh(automatic: area == .automation && report != nil) }
             guard area == .automation else { return }
             while !Task.isCancelled {

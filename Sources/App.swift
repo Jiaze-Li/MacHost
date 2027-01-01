@@ -305,11 +305,8 @@ private struct LiveDesktopCardView: View {
             case .automation:
                 store.nav.automationTab = .inventory
                 store.nav.section = .automation
-            case .storageLocations:
-                store.nav.storageTab = .locations
-                store.nav.section = .storage
-            case .storageGrowth:
-                store.nav.storageTab = .growth
+            case .storageLocations, .storageGrowth:
+                store.nav.storageTab = .overview
                 store.nav.section = .storage
             case .skillsIssues:
                 store.resources.query = ""
@@ -348,6 +345,7 @@ private struct LiveDesktopCardView: View {
         if let window = mainWindow {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
+            store.nav.mainWindowVisible = true
         }
         Task { await store.resources.refresh(traces: store.nav.section == .skills) }
         NSApp.activate(ignoringOtherApps: true)
@@ -355,6 +353,7 @@ private struct LiveDesktopCardView: View {
 
     func windowWillClose(_ notification: Notification) {
         if notification.object as? NSWindow === mainWindow {
+            store.nav.mainWindowVisible = false
             if !cardController.isVisible {
                 store.resources.stop()
             }
@@ -526,9 +525,9 @@ struct Dashboard: View {
             case .protection:
                 FileProtectionPage(model: files, disk: model.disk, overview: model.overview)
             case .automation:
-                AutomationPage(tab: $nav.automationTab, model: model)
+                AutomationPage(tab: $nav.automationTab, model: model, active: nav.mainWindowVisible)
             case .storage:
-                LocalFilesPage(tab: $nav.storageTab)
+                LocalFilesPage(tab: $nav.storageTab, active: nav.mainWindowVisible)
             case .skills:
                 ResourcePage(model: resources)
             }

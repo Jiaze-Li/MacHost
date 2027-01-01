@@ -135,6 +135,7 @@ struct FileProtectionPage: View {
                                 }
                             }
                             .padding(.top, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -185,6 +186,7 @@ struct FileProtectionPage: View {
                                     Text($0).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.caption)
                     }
@@ -214,6 +216,7 @@ struct FileProtectionPage: View {
                                     Text($0).font(.caption2.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .font(.caption)
                     }
@@ -287,6 +290,7 @@ struct FileProtectionPage: View {
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                         .padding(.top, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

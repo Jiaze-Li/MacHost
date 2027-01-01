@@ -30,7 +30,7 @@ enum AppSection: String, CaseIterable, Hashable, Identifiable {
         case .home: "本机状态总览"
         case .protection: "只读状态 · 关窗不影响后台保护"
         case .automation: "脚本台账与实时运行进程"
-        case .storage: "空间增长、开发占用、位置规范与自动整理"
+        case .storage: "空间与位置巡检、开发占用与自动整理"
         case .skills: "多客户端统一清单与引用追踪"
         }
     }
@@ -42,16 +42,16 @@ enum AutomationTab: String, CaseIterable, Hashable {
 }
 
 enum StorageTab: String, CaseIterable, Hashable {
-    case growth = "空间增长"
+    case overview = "空间与位置"
     case development = "开发占用"
-    case locations = "位置规范"
     case tidy = "自动整理"
 }
 
 @MainActor final class AppNavigation: ObservableObject {
     @Published var section: AppSection = .home
     @Published var automationTab: AutomationTab = .inventory
-    @Published var storageTab: StorageTab = .growth
+    @Published var storageTab: StorageTab = .overview
     @Published var showMigration = false
     @Published var showDesktopCard = false
+    @Published var mainWindowVisible = false
 }

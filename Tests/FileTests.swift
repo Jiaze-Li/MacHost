@@ -50,10 +50,42 @@ import SwiftUI
 
     let nav = AppNavigation()
     expect(nav.section == .home, "默认打开首页")
+    expect(StorageTab.allCases == [.overview, .development, .tidy], "空间与文件合并为空间与位置、开发占用、自动整理")
+    expect(nav.storageTab == .overview, "空间与文件默认打开空间与位置")
     for target in AppSection.allCases {
         nav.section = target
         expect(nav.section == target, "导航可切换到 \(target.title)")
     }
+
+    let localFilesHost = NSHostingView(rootView: LocalFilesPage(tab: .constant(.overview), active: true).frame(width: 860, height: 640).padding(20).background(Tone.canvas))
+    localFilesHost.frame = CGRect(x: 0, y: 0, width: 900, height: 680)
+    localFilesHost.layoutSubtreeIfNeeded()
+    guard let localBitmap = localFilesHost.bitmapImageRepForCachingDisplay(in: localFilesHost.bounds) else {
+        fatalError("空间与文件页离屏渲染失败")
+    }
+    localFilesHost.cacheDisplay(in: localFilesHost.bounds, to: localBitmap)
+    guard let localBytes = localBitmap.cgImage?.dataProvider?.data else { fatalError("缺少空间与文件图像") }
+    expect(Set(localBytes as Data).count > 32, "空间与文件页非空白")
+    try localBitmap.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: ".build/local-files.png"))
+
+    let sampleOps = Operations(rows: [
+        .init(group: "用户启动项", title: "桌面应用保护", detail: "local.desktop-guard", state: "运行中", purpose: "检查新打开的桌面应用", trigger: "加载时、保活"),
+        .init(group: "用户启动项", title: "自动整理", detail: "local.workspace-tidy", state: "上次退出异常", purpose: "每天整理工作区", trigger: "每天 10:30"),
+        .init(group: "AI Hooks", title: "命令护栏", detail: "~/.claude/settings.json", state: "已配置", purpose: "拦截危险命令", trigger: "工具调用前")
+    ], warnings: [], changes: ["新增 · 命令护栏"])
+    let browserHost = NSHostingView(rootView: AutomationBrowser(report: sampleOps, group: .constant(""), search: .constant(""), applying: false) { _, _, _ in }
+        .frame(width: 860, height: 480).padding(20).background(Tone.canvas))
+    browserHost.frame = CGRect(x: 0, y: 0, width: 900, height: 520)
+    browserHost.layoutSubtreeIfNeeded()
+    guard let browserBitmap = browserHost.bitmapImageRepForCachingDisplay(in: browserHost.bounds) else {
+        fatalError("自动化浏览页离屏渲染失败")
+    }
+    browserHost.cacheDisplay(in: browserHost.bounds, to: browserBitmap)
+    guard let browserBytes = browserBitmap.cgImage?.dataProvider?.data else { fatalError("缺少自动化浏览图像") }
+    expect(Set(browserBytes as Data).count > 32, "自动化浏览页非空白")
+    try browserBitmap.representation(using: .png, properties: [:])!
+        .write(to: URL(fileURLWithPath: ".build/automation-browser.png"))
 
     let view = FileProtectionPage(model: model).frame(width: 860, height: 640).padding(20).background(Tone.canvas)
     let host = NSHostingView(rootView: view)

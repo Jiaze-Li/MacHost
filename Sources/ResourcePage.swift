@@ -350,7 +350,10 @@ struct ResourcePage: View {
                             let bundles = Dictionary(grouping: rows.filter { $0.package != nil }, by: { $0.package! })
                             ForEach(bundles.keys.sorted(), id: \.self) { name in
                                 DisclosureGroup {
-                                    ForEach(bundles[name]!, id: \.target) { item($0, report) }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        ForEach(bundles[name]!, id: \.target) { item($0, report) }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 } label: {
                                     HStack {
                                         Text("插件 " + name).fontWeight(.medium)
@@ -389,6 +392,7 @@ struct ResourcePage: View {
                              .joined(separator: "\n"))
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }.frame(maxHeight: 90)
                 }
                 .font(.caption)
