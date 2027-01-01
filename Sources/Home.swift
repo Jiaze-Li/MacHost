@@ -4,12 +4,18 @@ import SwiftUI
 struct HomeSummary {
     let report: FileReport?
     let last: TidyRun?
+    let scanError: FileScanError?
     init(store: LocalStore = LocalStore()) {
         report = try? store.report()
         last = try? store.history().first
+        scanError = store.scanError()
+    }
+    var activeScanError: FileScanError? {
+        guard let scanError, scanError.time > (report?.time ?? 0) else { return nil }
+        return scanError
     }
     var locations: String { report.map { "\($0.issues.count) 组" } ?? "待核实" }
-    var growth: String { report.map { $0.start == $0.time ? "刚建立基线" : "\($0.growth.count) 组" } ?? "待核实" }
+    var growth: String { report.map { $0.start == $0.time ? "基线起点" : "\($0.growth.count) 组" } ?? "待核实" }
     var tidy: String {
         guard let last else { return "待核实" }
         return (last.applied ? "已执行" : "仅预览") + (last.errors.isEmpty ? "" : " · 有错误")
@@ -66,6 +72,12 @@ struct HomePage: View {
         if tidyErrors > 0 {
             items.append(("上次自动整理有错误", "\(tidyErrors) 项", "exclamationmark.triangle", {
                 nav.storageTab = .tidy
+                nav.section = .storage
+            }))
+        }
+        if summary?.activeScanError != nil {
+            items.append(("文件增长统计失败", "点击查看", "exclamationmark.triangle", {
+                nav.storageTab = .overview
                 nav.section = .storage
             }))
         }
