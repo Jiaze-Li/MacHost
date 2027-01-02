@@ -24,10 +24,10 @@ struct Operations: Codable {
         var actions: [Choice]?
 
         var needsAttention: Bool {
-            ["脚本缺失", "解释器失效", "上次退出异常", "链接断开", "无执行权限"].contains { state.contains($0) }
+            ["脚本缺失", "解释器失效", "上次失败", "链接断开", "无执行权限"].contains { state.contains($0) }
         }
 
-        var disabled: Bool { state == "已禁用" || state.hasPrefix("已禁用 · ") }
+        var disabled: Bool { state == "已停用" || state.hasPrefix("已停用 · ") }
 
         var schedule: String? {
             trigger?.components(separatedBy: "、").map { part in
@@ -59,19 +59,21 @@ struct Operations: Codable {
     }
 
     static let history = "近 7 天变化"
+    static let own = "后台任务"
+    static let thirdParty = "第三方软件"
 
     var shortcuts: [Category] {
-        [.init(id: "", name: "全部记录", icon: "tray.full", count: rows.count),
+        [.init(id: Self.own, name: Self.own, icon: "power", count: rows.filter { $0.group == Self.own }.count),
          .init(id: "需要关注", name: "需要关注", icon: "exclamationmark.triangle", count: rows.filter(\.needsAttention).count),
-         .init(id: "已禁用", name: "已禁用", icon: "pause.circle", count: rows.filter(\.disabled).count),
+         .init(id: "已停用", name: "已停用", icon: "pause.circle", count: rows.filter(\.disabled).count),
+         .init(id: Self.thirdParty, name: Self.thirdParty, icon: "shippingbox", count: rows.filter { $0.group == Self.thirdParty }.count),
          .init(id: Self.history, name: Self.history, icon: "clock.arrow.circlepath", count: changes?.count)]
     }
 
     var sources: [Category] {
-        let order = ["用户启动项", "AI Hooks", "个人命令", "手动工具", "脚本正本", "脚本说明"]
-        let icons = ["用户启动项": "power", "AI Hooks": "bolt", "个人命令": "terminal",
-                     "手动工具": "wrench", "脚本正本": "doc.text", "脚本说明": "book"]
-        let grouped = Dictionary(grouping: rows, by: \.group)
+        let order = ["AI Hooks", "个人命令", "手动工具", "脚本正本"]
+        let icons = ["AI Hooks": "bolt", "个人命令": "terminal", "手动工具": "wrench", "脚本正本": "doc.text"]
+        let grouped = Dictionary(grouping: rows.filter { $0.group != Self.own && $0.group != Self.thirdParty }, by: \.group)
         return (order + Set(grouped.keys).subtracting(order).sorted()).compactMap { key in
             guard let items = grouped[key] else { return nil }
             return Category(id: key, name: key, icon: icons[key] ?? "folder", count: items.count)
@@ -79,11 +81,13 @@ struct Operations: Codable {
     }
 
     func visible(group: String, search: String, differences: Bool) -> [Row] {
-        rows.filter { row in
+        let matched = rows.filter { row in
             let selected = group.isEmpty || row.group == group ||
-                (group == "需要关注" && row.needsAttention) || (group == "已禁用" && row.disabled)
+                (group == "需要关注" && row.needsAttention) || (group == "已停用" && row.disabled)
             return selected && (!differences || row.state != "一致") && row.matches(search)
         }
+        // Failures first; the original order is otherwise kept.
+        return matched.filter(\.needsAttention) + matched.filter { !$0.needsAttention }
     }
 
     private func index() throws -> [[String]: Row] {

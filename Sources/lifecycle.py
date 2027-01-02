@@ -1,6 +1,7 @@
 """Appended to automation.py's definitions. Never load, unload or run a job."""
 import ctypes
 import hashlib
+import pwd
 import sys
 
 PARK = Path('Library/Application Support/MacHost/lifecycle')
@@ -108,10 +109,10 @@ def _move(home, item, token):
         os.close(old)
 
 
-def inventory(home, track=None):
+def inventory(home, track=None, system=None):
     issues = []
     notes = _notes(home, issues)
-    report = collect(home, notes, track)
+    report = collect(home, notes, track, system)
     rows, warnings = report['rows'], report['warnings']
     installed = {r['label']: r for r in rows if 'label' in r}
     warnings.extend(issues)
@@ -134,7 +135,7 @@ def inventory(home, track=None):
                 state = choices[-1][3]
                 detail = [_text(note, 'purpose', '用途待核实'), label + ' · ' + _trigger(job),
                           _script_detail(home, job), _evidence(home, label)]
-                row = dict(group='用户启动项', label=label, title=_text(note, 'name', label),
+                row = dict(group='后台任务', label=label, title=_text(note, 'name', label),
                            state=state, purpose=detail[0], trigger=_trigger(job), result=detail[-1],
                            scriptPath='~/' + str(path.relative_to(home)) if path else None,
                            detail='\n'.join(filter(None, detail)))
@@ -146,7 +147,7 @@ def inventory(home, track=None):
     linked = set()
     for row in rows:
         path = row.get('scriptPath')
-        if row['group'] in ('用户启动项', '手动工具') and path in scripts:
+        if row['group'] in ('后台任务', '手动工具') and path in scripts:
             row['detail'] += '\n' + scripts[path]['detail']
             linked.add(path)
     report['rows'] = [r for r in rows if r['group'] != '脚本正本' or r['scriptPath'] not in linked]
@@ -155,7 +156,7 @@ def inventory(home, track=None):
     return report
 
 
-def _recent(home):
+def _recent(home, system=None):
     import fcntl
     import tempfile
     folder = (home / PARK).parent
@@ -171,7 +172,7 @@ def _recent(home):
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        report = inventory(home, track)
+        report = inventory(home, track, system)
         if report['warnings']:
             report['warnings'].append('清单不完整，未更新变更记录')
             return report
@@ -222,17 +223,17 @@ def _recent(home):
         os.close(fd)
 
 
-def lifecycle(home, args):
+def lifecycle(home, args, system=None):
     if args == ['--recent']:
         try:
-            report = _recent(home)
+            report = _recent(home, system)
         except ERRORS:
-            report = inventory(home)
+            report = inventory(home, system=system)
             report['warnings'].append('最近变更不可用，未覆盖原记录')
         print(json.dumps(report, ensure_ascii=False))
         return 0
     if args == ['--inventory']:
-        print(json.dumps(inventory(home), ensure_ascii=False))
+        print(json.dumps(inventory(home, system=system), ensure_ascii=False))
         return 0
     if not args:
         rows, warnings = [], []
@@ -260,4 +261,6 @@ def lifecycle(home, args):
 
 
 if __name__ == '__main__':
-    sys.exit(lifecycle(Path.home(), sys.argv[1:]))
+    sys.exit(lifecycle(Path.home(), sys.argv[1:],
+                       # A redirected HOME (tests) stays inside that home.
+                       Path('/Library') if str(Path.home()) == pwd.getpwuid(os.getuid()).pw_dir else None))

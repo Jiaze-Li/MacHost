@@ -90,7 +90,7 @@ class Lifecycle(unittest.TestCase):
         row = next(r for r in rows if r.get('label') == self.label)
         self.assertIn('启动项提及', row['detail'])
         self.assertEqual(row['trigger'], '每 900 秒')
-        self.assertIn('业务结果待核实', row['result'])
+        self.assertIsNone(row['result'])
 
     def test_single_management_row_across_moves(self):
         notes = self.park.parent / 'tasks.json'

@@ -12,9 +12,50 @@ from xml.parsers.expat import ExpatError
 SOURCES = {
     'com.jack.clean-build-cache': 'mac-scripts/launchd',
     'com.jack.clean-instruments-trace': 'mac-scripts/launchd',
-    'local.telegram-clean': 'mac-scripts/launchd',
     'com.jack.workspace-tidy': 'workspace-tidy',
     'local.machost.files': 'machost',
+}
+# Labels under these prefixes are Jack's own; everything else belongs to installed software.
+OWN = ('com.jack.', 'com.jiaze.', 'com.spinlab.', 'com.docflow.', 'com.user.', 'local.')
+KNOWN = {
+    'com.jack.spinlab-update': ('SpinLab 应用更新', '检查并安装符合条件的发布版本'),
+    'com.jack.spinlab-closeout': ('SpinLab 仓库同步与收尾', '同步主分支，检查已合并的工作树'),
+    'local.machost.tart-pressure': ('隔离压力测试', '检查隔离测试请求'),
+    'local.machost.guardian': ('主机资源保护', '监测磁盘和内存，资源失控时限制受控任务'),
+    'local.archive-lock': ('归档锁', '保持归档文件夹锁定'),
+    'local.archive-freeze': ('归档冻结', '处理归档文件夹的冻结请求'),
+    'com.riot.riotclient.checkinstalls': ('Riot 游戏安装检查', '应用目录变化时，让 Riot 客户端核对已装游戏'),
+    'com.macpaw.CleanMyMac5.Updater': ('CleanMyMac 更新', '检查 CleanMyMac 新版本'),
+    'com.valvesoftware.steamclean': ('Steam 卸载清理', 'Steam 被删除后清理它留下的内容'),
+    'com.google.GoogleUpdater.wake': ('Google 软件更新', '检查 Chrome 等 Google 软件的新版本'),
+    'com.microsoft.OneDriveMigrationLauncher': ('OneDrive 启动', '登录时打开 OneDrive'),
+    'com.paragon-software.ntfs.loader': ('NTFS 磁盘驱动加载', 'Paragon NTFS：加载读写 NTFS 磁盘的驱动'),
+    'com.paragon-software.ntfsd': ('NTFS 磁盘服务', 'Paragon NTFS：读写 NTFS 磁盘的常驻服务'),
+    'com.paragon-software.installer-ntfs': ('NTFS 安装辅助', 'Paragon NTFS：安装和更新驱动'),
+    'com.paragon-software.ntfs.notification-agent': ('NTFS 通知', 'Paragon NTFS：磁盘状态通知'),
+    'com.microsoft.OneDriveStandaloneUpdaterDaemon': ('OneDrive 更新（系统）', '安装 OneDrive 更新'),
+    'com.microsoft.OneDriveUpdaterDaemon': ('OneDrive 更新服务', '安装 OneDrive 更新'),
+    'com.microsoft.OneDriveStandaloneUpdater': ('OneDrive 更新检查', '检查 OneDrive 新版本'),
+    'com.microsoft.SyncReporter': ('OneDrive 同步报告', '上报 OneDrive 同步状态'),
+    'com.microsoft.update.agent': ('Microsoft 更新检查', '检查 Office 等软件的新版本'),
+    'com.microsoft.autoupdate.helper': ('Microsoft 更新安装', '安装 Office 等软件的更新'),
+    'com.microsoft.office.licensingV2.helper': ('Office 许可（旧版）', '验证 Office 授权'),
+    'com.microsoft.office.licensingV3.helper': ('Office 许可', '验证 Office 授权'),
+    'com.microsoft.fresno.uninstall': ('Office 卸载清理', '卸载 Office 组件时清理'),
+    'com.docker.socket': ('Docker 连接服务', '让命令行能连上 Docker'),
+    'io.github.clash-verge-rev.clash-verge-rev.service': ('Clash Verge 服务', '代理软件的系统服务'),
+    'com.philandro.anydesk.Helper': ('AnyDesk 辅助', '远程桌面软件的系统辅助'),
+    'com.philandro.anydesk.service': ('AnyDesk 服务', '远程桌面后台服务'),
+    'com.philandro.anydesk.Frontend': ('AnyDesk 界面', '远程桌面登录项'),
+    'com.macpaw.CleanMyMac5.Agent': ('CleanMyMac 系统服务', '执行需要管理员权限的清理'),
+    'com.logi.optionsplus': ('Logi Options+', '罗技鼠标键盘设置'),
+    'com.logi.optionsplus.updater': ('Logi Options+ 更新', '更新罗技设置软件'),
+    'com.logi.cp-dev-mgr': ('罗技设备管理', '识别罗技设备'),
+    'com.logitech.LogiRightSight.Agent': ('罗技摄像头构图', 'RightSight 自动取景'),
+    'com.crystalidea.macsfancontrol.smcwrite': ('风扇控制', 'Macs Fan Control 调节风扇'),
+    'us.zoom.ZoomDaemon': ('Zoom 系统服务', 'Zoom 的系统辅助'),
+    'us.zoom.updater': ('Zoom 更新', '安装 Zoom 更新'),
+    'us.zoom.updater.login.check': ('Zoom 登录时更新检查', '登录时检查 Zoom 新版本'),
 }
 ERRORS = (OSError, ValueError, TypeError, OverflowError, RuntimeError, plistlib.InvalidFileException, ExpatError)
 
@@ -42,8 +83,8 @@ def _root(home):
     return root
 
 
-def _jobs(home):
-    folder = home / 'Library/LaunchAgents'
+def _jobs(home, folder=None):
+    folder = folder or home / 'Library/LaunchAgents'
     if folder.resolve(strict=True) != folder:
         raise ValueError('indirect folder')
     incomplete = False
@@ -179,23 +220,25 @@ def _disabled():
     return set()
 
 
-def _status(path, label, deadline):
-    unknown = ('待核实', '退出码未知')
+def _status(path, label, deadline, domain=None):
+    domain = domain or 'gui/%s' % os.getuid()
+    unknown = ('状态未知', '退出码未知')
     if time.monotonic() >= deadline:
         return unknown
     try:
-        reply = subprocess.run(['/bin/launchctl', 'print', 'gui/%s/%s' % (os.getuid(), label)],
+        reply = subprocess.run(['/bin/launchctl', 'print', domain + '/' + label],
                                capture_output=True, timeout=0.5,
                                text=True, errors='replace')
     except (OSError, subprocess.SubprocessError):
         return unknown
     if reply.returncode == 113 and f'Could not find service "{label}" in domain' in reply.stderr:
-        return '未加载', '退出码未知'
+        return '未启用', '退出码未知'
     if reply.returncode or ('\tpath = ' + str(path)) not in reply.stdout.splitlines():
         return unknown
-    code = re.search(r'^\tlast exit code = (-?\d+)$', reply.stdout, re.M)
+    # launchd may append a name, e.g. "75: EX_TEMPFAIL".
+    code = re.search(r'^\tlast exit code = (-?\d+)(?::.*)?$', reply.stdout, re.M)
     running = '\tstate = running' in reply.stdout.splitlines()
-    state = '运行中' if running else '上次退出异常' if code and int(code[1]) else '已加载'
+    state = '正在运行' if running else '上次失败' if code and int(code[1]) else '等待触发'
     return (state, '上次退出码 ' + code[1] if code else '退出码未知')
 
 
@@ -240,7 +283,7 @@ def _evidence(home, label):
                     return '最近整理记录 ' + time.strftime('%Y-%m-%d %H:%M', time.localtime(stamp)) + ' · ' + state
     except ERRORS:
         pass
-    return '业务结果待核实'
+    return None
 
 
 HOOKS = {
@@ -342,7 +385,7 @@ def _hooks(home, rows, warnings, track):
                    state='、'.join(sorted(issues)) or '已配置', result='实际执行待核实')
 
 
-def collect(home, notes=None, track=None):
+def collect(home, notes=None, track=None, system=None):
     rows, warnings = [], []
     if notes is None:
         notes = _notes(home, warnings)
@@ -353,17 +396,23 @@ def collect(home, notes=None, track=None):
         jobs.extend(_jobs(home))
     except ERRORS:
         warnings.append('启动目录检查不完整，停用与退役操作受限')
+    found = [(path, job, None) for path, job in jobs]
+    for name, domain in (('LaunchDaemons', 'system'), ('LaunchAgents', None)):
+        if system is None or not (system / name).is_dir():
+            continue
+        try:
+            for path, job in _jobs(home, system / name):
+                found.append((path, job, domain))
+        except ERRORS:
+            warnings.append('系统启动目录 ' + name + ' 检查不完整')
     disk = None
-    for path, job in jobs:
+    for path, job, domain in found:
         label = job['Label']
         if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,150}', label):
             warnings.append('跳过无效标签')
             continue
-        note = notes.get(label, {
-            'com.jack.spinlab-update': dict(name='SpinLab 应用更新', purpose='检查并安装符合条件的发布版本'),
-            'com.jack.spinlab-closeout': dict(name='SpinLab 仓库同步与收尾', purpose='同步主分支，检查已合并的工作树'),
-            'local.machost.tart-pressure': dict(name='隔离压力测试', purpose='检查隔离测试请求'),
-        }.get(label, {}))
+        known = KNOWN.get(label)
+        note = notes.get(label, dict(name=known[0], purpose=known[1]) if known else {})
         source = '正本待核实'
         if label in SOURCES:
             rel = SOURCES[label] + '/' + label + '.plist'
@@ -373,13 +422,17 @@ def collect(home, notes=None, track=None):
                     source = ('正本一致' if _read(original) == _read(path) else '正本有差异') + ' · ~/dotfiles/' + rel
             except ERRORS:
                 pass
-        state, code = _status(path, label, deadline)
-        if track:
+        state, code = _status(path, label, deadline, domain)
+        # History covers this user's own entry folder only.
+        if track and path.parent == home / 'Library/LaunchAgents':
             track('启动项/' + path.name, _text(note, 'name', label), plistlib.dumps(job, fmt=plistlib.FMT_BINARY))
         if label in disabled:
-            state = '已禁用' if state == '未加载' else '已禁用 · ' + state
+            state = '已停用' if state == '未启用' else '已停用 · ' + state
         detail = [_text(note, 'purpose', '用途待核实'), label + ' · ' + _trigger(job),
-                  '~/' + str(path.relative_to(home)), source, code + ' · ' + _evidence(home, label)]
+                  _display(home, path), source, code]
+        evidence = _evidence(home, label)
+        if evidence:
+            detail[-1] += ' · ' + evidence
         script = _script_detail(home, job)
         if script:
             detail.insert(2, script)
@@ -390,11 +443,13 @@ def collect(home, notes=None, track=None):
             detail[3:3] = lines
             if issues:
                 state += ' · ' + '、'.join(issues)
-        row = dict(group='用户启动项', title=_text(note, 'name', label), state=state, bytes=None,
-                   trigger=_trigger(job), result=detail[-1], purpose=detail[0])
+        failed = [code] if '上次失败' in state else []
+        row = dict(group='后台任务' if label.startswith(OWN) else '第三方软件',
+                   title=_text(note, 'name', label), state=state, bytes=None, trigger=_trigger(job),
+                   result=' · '.join(failed + ([evidence] if evidence else [])) or None, purpose=detail[0])
         if script:
             row['scriptPath'] = _display(home, target)
-        if managed(home, label):
+        if domain is None and path.parent == home / 'Library/LaunchAgents' and managed(home, label):
             row['label'] = label
             detail.append('退役前先停用并核实依赖，保留正本')
         else:
@@ -404,15 +459,15 @@ def collect(home, notes=None, track=None):
             disk = row
         rows.append(row)
     for label, note in notes.items():
-        if note.get('manual') is True or note.get('scriptOnly') is True:
-            rows.append(dict(group='手动工具' if note.get('manual') else '脚本说明',
+        if note.get('manual') is True:
+            rows.append(dict(group='手动工具',
                              title=_text(note, 'name', '未命名'), state='仅登记', bytes=None,
-                             trigger='手动' if note.get('manual') else '待核实',
+                             trigger='手动',
                              purpose=_text(note, 'purpose', '用途待核实'), result='运行结果待核实',
                              detail=_text(note, 'purpose', '用途待核实') + '\n入口与运行结果待核实'))
-            if label == 'desktop.eject' and note.get('manual'):
+            if label == 'desktop.eject':
                 _desktop_control(home, rows[-1])
-            if label == 'desktop.eject' and disk and note.get('manual'):
+            if label == 'desktop.eject' and disk:
                 disk['detail'] += '\n关联手动工具 · ' + rows[-1]['title']
                 rows[-1]['detail'] += '\n关联后台服务 · ' + disk['title']
     try:
@@ -526,4 +581,4 @@ def _scripts(home, jobs, rows, warnings):
 
 
 if __name__ == '__main__':
-    print(json.dumps(collect(Path.home()), ensure_ascii=False))
+    print(json.dumps(collect(Path.home(), system=Path('/Library')), ensure_ascii=False))

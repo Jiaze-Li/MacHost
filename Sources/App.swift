@@ -87,6 +87,9 @@ enum Main {
         case "file-scan" where args.count == 1 && getuid() != 0:
             exit(FileScan.run(reset: false) ? 0 : 75)
         case "space-alerts" where args.count == 1 && getuid() != 0:
+            // Independent of the space feed: a broken feed must not hide failed jobs.
+            do { try JobAlerts.check() }
+            catch { NSLog("MacHost: 任务失败提醒未送达 %@", String(describing: error)) }
             do { try AlertAgent.check() }
             catch { NSLog("MacHost: 后台提醒失败 %@", String(describing: error)); exit(75) }
         case "protection" where args.count == 1:
@@ -175,6 +178,7 @@ private struct LiveDesktopCardView: View {
         DesktopCardView(
             status: model.disk,
             overview: model.overview,
+            failedJobs: model.failedJobs,
             files: files,
             resources: resources,
             summary: store.summary,

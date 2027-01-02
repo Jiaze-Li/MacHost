@@ -14,10 +14,10 @@ struct OperationsPage: View {
 
 struct OperationsList: View {
     let area: OperationArea
-    var active: Bool = true
+    var active: Bool
     @State private var report: Operations?
     @State private var search = ""
-    @State private var group = ""
+    @State private var group: String
     @State private var differences = false
     @State private var busy = false
     @State private var notice = ""
@@ -31,6 +31,12 @@ struct OperationsList: View {
     @State private var revision = 0
     @State private var latestLoad = UUID()
     @State private var baseline: URL?
+
+    init(area: OperationArea, active: Bool = true) {
+        self.area = area
+        self.active = active
+        _group = State(initialValue: area == .automation ? Operations.own : "")
+    }
 
     private func reload(_ file: URL? = nil) {
         baseline = file
@@ -52,9 +58,9 @@ struct OperationsList: View {
         let source = area, file = baseline
         let result = await Task.detached(priority: .utility) { try? source.load(baseline: file, recordChanges: source == .automation) }.value
         guard !Task.isCancelled, latestLoad == request else { return }
-        if area == .automation, let result, !group.isEmpty,
+        if area == .automation, let result,
            !(result.sources + result.shortcuts).contains(where: { $0.id == group }) {
-            group = ""
+            group = Operations.own
         }
         report = result
         compared = file?.lastPathComponent
@@ -95,7 +101,7 @@ struct OperationsList: View {
     private var commands: some View {
         HStack {
             if area == .automation {
-                Text(group.isEmpty ? "全部记录" : group).font(.headline)
+                Text(group).font(.headline)
                 if let report {
                     let count = report.visible(group: group, search: search, differences: false).count
                     if group != Operations.history {
