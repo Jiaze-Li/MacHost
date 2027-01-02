@@ -109,6 +109,50 @@ def _move(home, item, token):
         os.close(old)
 
 
+def _one_row_each(rows):
+    """Show each job once: a script joins whatever starts or uses it.
+
+    '脚本正本' only marks a script while collecting; it is never shown."""
+    scripts = {r['scriptPath']: r for r in rows if r['group'] == '脚本正本'}
+    owners = {r['scriptPath']: r for r in rows if r['group'] != '脚本正本' and r.get('scriptPath')}
+    merged = set()
+    for path, script in scripts.items():
+        if path in owners:
+            owners[path]['detail'] += '\n' + script['detail']
+            merged.add(path)
+
+    def users(path, seen):
+        """Listed entries that reach this helper, possibly through another helper."""
+        for caller in scripts[path]['callers']:
+            if caller in seen:
+                continue
+            seen.add(caller)
+            if caller in owners:
+                yield owners[caller]
+            elif caller in scripts:
+                if scripts[caller].get('command'):
+                    yield scripts[caller]
+                else:
+                    yield from users(caller, seen)
+
+    for path, script in scripts.items():
+        if path in merged or script.get('command'):
+            continue
+        found = list({id(row): row for row in users(path, {path})}.values())
+        for row in found:
+            row['detail'] += '\n使用脚本 · ' + path
+        if found:
+            merged.add(path)
+    shown = [r for r in rows if r['group'] != '脚本正本' or r['scriptPath'] not in merged]
+    for row in shown:
+        if row['group'] == '脚本正本':
+            row.update(group='手动运行', state='终端命令' if row.get('command') else '没找到调用')
+    for row in rows:
+        for key in ('scriptPath', 'callers', 'command'):
+            row.pop(key, None)
+    return shown
+
+
 def inventory(home, track=None, system=None):
     issues = []
     notes = _notes(home, issues)
@@ -135,24 +179,15 @@ def inventory(home, track=None, system=None):
                 state = choices[-1][3]
                 detail = [_text(note, 'purpose', '用途待核实'), label + ' · ' + _trigger(job),
                           _script_detail(home, job), _evidence(home, label)]
-                row = dict(group='后台任务', label=label, title=_text(note, 'name', label),
+                row = dict(group='自动运行', label=label, title=_text(note, 'name', label),
                            state=state, purpose=detail[0], trigger=_trigger(job), result=detail[-1],
-                           scriptPath='~/' + str(path.relative_to(home)) if path else None,
+                           scriptPath=_script_key(home, path) if path else None,
                            detail='\n'.join(filter(None, detail)))
                 rows.append(row)
             row['actions'] = actions
         except ERRORS:
             warnings.append(label + ' 无法核实唯一正本或安全路径，禁止操作')
-    scripts = {r['scriptPath']: r for r in rows if r['group'] == '脚本正本'}
-    linked = set()
-    for row in rows:
-        path = row.get('scriptPath')
-        if row['group'] in ('后台任务', '手动工具') and path in scripts:
-            row['detail'] += '\n' + scripts[path]['detail']
-            linked.add(path)
-    report['rows'] = [r for r in rows if r['group'] != '脚本正本' or r['scriptPath'] not in linked]
-    for row in report['rows']:
-        row.pop('scriptPath', None)
+    report['rows'] = _one_row_each(rows)
     return report
 
 

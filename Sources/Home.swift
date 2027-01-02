@@ -64,7 +64,7 @@ struct HomePage: View {
             }))
         }
         if let failed = model.failedJobs, !failed.isEmpty {
-            items.append(("后台任务失败", failed.joined(separator: "、"), "exclamationmark.triangle", {
+            items.append(("自动任务失败", failed.joined(separator: "、"), "exclamationmark.triangle", {
                 nav.automationTab = .inventory
                 nav.section = .automation
             }))

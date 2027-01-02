@@ -233,7 +233,7 @@ struct DesktopCardView: View {
                         Divider()
                         cardRow(
                             icon: "bolt.horizontal",
-                            label: "后台任务",
+                            label: "自动运行",
                             value: failedJobs.map { $0.isEmpty ? "无失败" : "\($0.count) 个失败" } ?? "待核实",
                             highlight: failedJobs?.isEmpty == false,
                             destination: .automation

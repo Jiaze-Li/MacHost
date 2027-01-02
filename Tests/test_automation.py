@@ -61,16 +61,12 @@ class Automation(unittest.TestCase):
         tools = self.home / '.local/bin'
         tools.mkdir(parents=True)
         (tools / 'demo').symlink_to(helper)
-        notes = self.home / 'Library/Application Support/MacHost/tasks.json'
-        notes.parent.mkdir(parents=True)
-        notes.write_text(json.dumps({'manual.example': dict(manual=True, name='手动示例', purpose='示例用途')}))
         result = collect(self.home)
         rows = {r['title']:r for r in result['rows']}
         self.assertIn('maintenance.py', rows)
         self.assertIn('clean-build-cache.sh', rows['maintenance.py']['detail'])
         self.assertIn('~/.local/bin/demo', rows['maintenance.py']['detail'])
         self.assertIn(self.label, rows['clean-build-cache.sh']['detail'])
-        self.assertIn('示例用途', rows['手动示例']['detail'])
         self.assertNotIn('secret-value', str(result))
         self.assertNotIn('never-publish-this', str(result))
         self.assertEqual(rows[self.label]['state'], '状态未知')
@@ -129,7 +125,7 @@ class Automation(unittest.TestCase):
             result = collect(self.home)
         self.assertTrue(result['warnings'])
         self.assertNotIn(self.label, [r.get('label') for r in result['rows']])
-        self.assertEqual({r['title'] for r in result['rows'] if r['group'] in ('后台任务', '第三方软件')},
+        self.assertEqual({r['title'] for r in result['rows'] if r['group'] in ('自动运行', '第三方软件')},
                          {self.label, 'other'})
 
     @patch('subprocess.run')
@@ -219,7 +215,7 @@ class Automation(unittest.TestCase):
                 hooks['Stop'] = [dict(hooks=[dict(command=cmd)])]
             config.write_text(json.dumps(dict(hooks=hooks)))
         result = collect(self.home)
-        rows = [r for r in result['rows'] if r['group']=='AI Hooks']
+        rows = [r for r in result['rows'] if r['group']=='AI 触发']
         self.assertEqual(len(rows), 2)
         for script, count in [(guard, 3), (backup, 5)]:
             row = next(r for r in rows if script.name in r['detail'])
@@ -234,17 +230,12 @@ class Automation(unittest.TestCase):
         self.assertTrue(collect(self.home)['warnings'])
 
     @patch('subprocess.run', side_effect=OSError)
-    def test_feature_names_and_related_manual_control(self, _):
-        for label in ('com.jack.spinlab-update', 'com.jack.spinlab-closeout',
-                      'com.user.autoeject-idle-disks'):
+    def test_feature_names(self, _):
+        for label in ('com.jack.spinlab-update', 'com.jack.spinlab-closeout'):
             (self.agents / (label + '.plist')).write_bytes(plistlib.dumps(dict(self.job, Label=label)))
-        notes = {'desktop.eject':dict(manual=True, name='磁盘设置'),
-                 'com.user.autoeject-idle-disks':dict(name='磁盘服务')}
-        rows = {r['title']:r for r in collect(self.home, notes)['rows']}
-        self.assertIn('SpinLab 应用更新', rows)
-        self.assertIn('SpinLab 仓库同步与收尾', rows)
-        self.assertIn('磁盘设置', rows['磁盘服务']['detail'])
-        self.assertIn('磁盘服务', rows['磁盘设置']['detail'])
+        titles = {r['title'] for r in collect(self.home)['rows']}
+        self.assertIn('SpinLab 应用更新', titles)
+        self.assertIn('SpinLab 仓库同步与收尾', titles)
 
     @patch('subprocess.run', side_effect=OSError)
     def test_commands_and_dangling_link(self, _):
@@ -256,28 +247,11 @@ class Automation(unittest.TestCase):
         tool.write_text('#!/bin/sh\nexit 1')
         tool.chmod(0o700)
         def commands():
-            return [r for r in collect(self.home)['rows'] if r['group']=='个人命令']
+            return [r for r in collect(self.home)['rows'] if r['group']=='手动运行']
         self.assertEqual([r['title'] for r in commands()], ['standalone'])
         self.assertIn('~/bin/demo', str(collect(self.home)))
         self.script.unlink()
         self.assertIn('链接断开', [r['state'] for r in commands()])
-
-    @patch('subprocess.run', side_effect=OSError)
-    def test_desktop_control_matches_only_verified_link(self, _):
-        desktop = self.home / 'Desktop'
-        desktop.mkdir()
-        target = self.folder.parent / 'desktop/外接盘自动弹出管理.command'
-        target.parent.mkdir()
-        target.touch()
-        link = desktop / target.name
-        link.symlink_to(target)
-        notes = {'desktop.eject':dict(manual=True, name='磁盘设置')}
-        def check():
-            return next(r for r in collect(self.home, notes)['rows'] if r['title']=='磁盘设置')
-        self.assertIn('~/Desktop/', check()['detail'])
-        self.assertEqual(check()['state'], '入口已核实')
-        link.unlink()
-        self.assertEqual(check()['state'], '仅登记')
 
     def test_literal_script_only(self):
         detail = module['_script_detail']
@@ -337,7 +311,7 @@ class Automation(unittest.TestCase):
         run.return_value.returncode = 0
         run.return_value.stdout = f'\tpath = {own}\n\tstate = running\n'
         rows = {r['title']: r for r in collect(self.home, system=system)['rows']}
-        self.assertEqual((rows['归档锁']['group'], rows['归档锁']['state']), ('后台任务', '正在运行'))
+        self.assertEqual((rows['归档锁']['group'], rows['归档锁']['state']), ('自动运行', '正在运行'))
         self.assertEqual(rows['com.vendor.updater']['group'], '第三方软件')
         self.assertIn(['/bin/launchctl', 'print', 'system/local.archive-lock'], [c.args[0] for c in run.call_args_list])
 

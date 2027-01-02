@@ -15,7 +15,7 @@ enum JobAlerts {
         var kept = sent.intersection(failing)
         let new = failing.filter { !kept.contains($0) }
         if !new.isEmpty, (420..<1350).contains(minute),
-           notify("后台任务失败 · " + new.joined(separator: "、")) {
+           notify("自动任务失败 · " + new.joined(separator: "、")) {
             kept.formUnion(new)
         }
         return kept

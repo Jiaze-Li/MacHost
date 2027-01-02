@@ -18,7 +18,7 @@ func testOperations() throws {
     expect(result.visible(group: "", search: "", differences: true).count == 4, "仅隐藏已一致记录，保留未核实")
     expect(result.visible(group: "应用", search: "CHANGED", differences: true).map(\.title) == ["changed"], "筛选结果保留目标应用")
     expect(result.visible(group: "配置", search: "", differences: false).isEmpty, "按来源筛选")
-    let fixture = #"{"rows":[{"group":"后台任务","title":"维护","state":"已停用","detail":"路径","purpose":"释放空间","trigger":"每天 10:30","result":"仅预览","actions":[{"action":"restore","token":"sample","detail":"下次登录生效"}]}],"warnings":[]}"#
+    let fixture = #"{"rows":[{"group":"自动运行","title":"维护","state":"已停用","detail":"路径","purpose":"释放空间","trigger":"每天 10:30","result":"仅预览","actions":[{"action":"restore","token":"sample","detail":"下次登录生效"}]}],"warnings":[]}"#
     let scripts = try JSONDecoder().decode(Operations.self, from: Data(fixture.utf8))
     for term in ["释放空间", "每天", "已停用", "仅预览", "恢复"] {
         expect(scripts.visible(group: "", search: term, differences: false).count == 1, "脚本管理可筛选 " + term)
@@ -35,12 +35,12 @@ func testOperations() throws {
            "已停用按状态筛选，包含仍在运行的禁用项，排除仅在说明中提到的项目")
     expect(filters.visible(group: "已停用", search: "运行", differences: false).count == 1, "搜索只筛选当前分类")
     var inventory = scripts
-    inventory.rows += [.init(group: "AI Hooks", title: "命令保护", detail: "", state: "已配置"),
-                       .init(group: "其他来源", title: "示例", detail: "", state: "已停用")]
+    inventory.rows += [.init(group: "AI 触发", title: "命令保护", detail: "", state: "已配置"),
+                       .init(group: "第三方软件", title: "示例", detail: "", state: "已停用")]
     inventory.changes = ["新增 · 维护", "消失 · 旧入口"]
-    expect(inventory.sources.map(\.name) == ["AI Hooks", "其他来源"], "分组顺序稳定，保留新来源")
-    expect(inventory.sources.map(\.count) == [1, 1], "后台任务单独列出，其余按来源归入脚本清单")
-    expect(inventory.shortcuts.map(\.count) == [1, 0, 2, 0, 2], "概览包含零异常，历史变化不计入清单")
+    expect(inventory.kinds.map(\.name) == ["自动运行", "AI 触发", "手动运行"], "按触发方式固定分三类")
+    expect(inventory.kinds.map(\.count) == [1, 1, 0], "每条记录只归一类，空类显示零")
+    expect(inventory.shortcuts.map(\.count) == [0, 2, 1, 2], "筛选包含零异常，历史变化不计入清单")
     inventory.changes = nil
     expect(inventory.shortcuts.last?.count == nil, "变更记录不可用时不显示为零")
     var timed = entry("维护")

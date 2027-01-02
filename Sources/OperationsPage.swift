@@ -59,7 +59,7 @@ struct OperationsList: View {
         let result = await Task.detached(priority: .utility) { try? source.load(baseline: file, recordChanges: source == .automation) }.value
         guard !Task.isCancelled, latestLoad == request else { return }
         if area == .automation, let result,
-           !(result.sources + result.shortcuts).contains(where: { $0.id == group }) {
+           !(result.kinds + result.shortcuts).contains(where: { $0.id == group }) {
             group = Operations.own
         }
         report = result

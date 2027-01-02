@@ -59,25 +59,22 @@ struct Operations: Codable {
     }
 
     static let history = "近 7 天变化"
-    static let own = "后台任务"
+    static let own = "自动运行"
     static let thirdParty = "第三方软件"
 
+    // How each entry is started. Every job is listed under exactly one of these.
+    var kinds: [Category] {
+        let icons = [(Self.own, "power"), ("AI 触发", "bolt"), ("手动运行", "hand.tap")]
+        return icons.map { name, icon in
+            Category(id: name, name: name, icon: icon, count: rows.filter { $0.group == name }.count)
+        }
+    }
+
     var shortcuts: [Category] {
-        [.init(id: Self.own, name: Self.own, icon: "power", count: rows.filter { $0.group == Self.own }.count),
-         .init(id: "需要关注", name: "需要关注", icon: "exclamationmark.triangle", count: rows.filter(\.needsAttention).count),
+        [.init(id: "需要关注", name: "需要关注", icon: "exclamationmark.triangle", count: rows.filter(\.needsAttention).count),
          .init(id: "已停用", name: "已停用", icon: "pause.circle", count: rows.filter(\.disabled).count),
          .init(id: Self.thirdParty, name: Self.thirdParty, icon: "shippingbox", count: rows.filter { $0.group == Self.thirdParty }.count),
          .init(id: Self.history, name: Self.history, icon: "clock.arrow.circlepath", count: changes?.count)]
-    }
-
-    var sources: [Category] {
-        let order = ["AI Hooks", "个人命令", "手动工具", "脚本正本"]
-        let icons = ["AI Hooks": "bolt", "个人命令": "terminal", "手动工具": "wrench", "脚本正本": "doc.text"]
-        let grouped = Dictionary(grouping: rows.filter { $0.group != Self.own && $0.group != Self.thirdParty }, by: \.group)
-        return (order + Set(grouped.keys).subtracting(order).sorted()).compactMap { key in
-            guard let items = grouped[key] else { return nil }
-            return Category(id: key, name: key, icon: icons[key] ?? "folder", count: items.count)
-        }
     }
 
     func visible(group: String, search: String, differences: Bool) -> [Row] {
