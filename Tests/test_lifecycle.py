@@ -95,11 +95,37 @@ class Lifecycle(unittest.TestCase):
             path.write_bytes(plistlib.dumps(job))
         rows = json.loads(self.cli('--inventory'))['rows']
         self.assertEqual(len(rows), 2)
-        self.assertIn('agent-env/demo.sh', next(r for r in rows if r['group']=='脚本正本')['detail'])
+        spare = next(r for r in rows if r['group']=='手动运行')
+        self.assertIn('agent-env/demo.sh', spare['detail'])
+        self.assertEqual(spare['state'], '没找到调用')
         row = next(r for r in rows if r.get('label') == self.label)
         self.assertIn('启动项提及', row['detail'])
         self.assertEqual(row['trigger'], '每 900 秒')
         self.assertIsNone(row['result'])
+
+    def test_every_script_sits_under_what_starts_it(self):
+        scripts = self.home / 'dotfiles/mac-scripts'
+        (scripts / 'job.sh').write_text('python3 helper.py')
+        (scripts / 'helper.py').write_text('import deeper.py')
+        (scripts / 'deeper.py').write_text('pass')
+        (scripts / 'tool').write_text('#!/bin/sh\n')
+        (scripts / 'linked.py').write_text('pass')
+        tools = self.home / '.local/bin'
+        tools.mkdir(parents=True)
+        (tools / 'tool').symlink_to(scripts / 'tool')
+        (tools / 'linked').symlink_to(scripts / 'linked.py')
+        job = dict(Label=self.label, ProgramArguments=['/bin/bash', str(scripts / 'job.sh')])
+        other = dict(Label='com.jack.linked', ProgramArguments=[str(tools / 'linked'), 'check'])
+        for path in (self.agent, self.source):
+            path.write_bytes(plistlib.dumps(job))
+        (self.agent.parent / 'com.jack.linked.plist').write_bytes(plistlib.dumps(other))
+        rows = {r['title']: r for r in json.loads(self.cli('--inventory'))['rows']}
+        self.assertEqual(set(rows), {self.label, 'com.jack.linked', 'tool'})
+        for name in ('job.sh', 'helper.py', 'deeper.py'):
+            self.assertIn(name, rows[self.label]['detail'])
+        self.assertIn('~/.local/bin/linked', rows['com.jack.linked']['detail'])
+        self.assertEqual((rows['tool']['group'], rows['tool']['state']), ('手动运行', '终端命令'))
+        self.assertFalse(any(k in r for r in rows.values() for k in ('scriptPath', 'callers', 'command')))
 
     def test_single_management_row_across_moves(self):
         notes = self.park.parent / 'tasks.json'

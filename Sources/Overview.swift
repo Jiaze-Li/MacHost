@@ -7,7 +7,6 @@ struct Note: Decodable {
     let group: String?
     let pausedBatch: Bool?
     let historical: Bool?
-    let manual: Bool?
     let script: String?
     let scriptOnly: Bool?
 
@@ -34,7 +33,7 @@ struct Note: Decodable {
 
 enum JobState: String, CaseIterable {
     case running = "运行中", waiting = "等待触发", disabled = "已停用", history = "历史记录"
-    case unloaded = "未加载", unknown = "待核实", manual = "手动工具"
+    case unloaded = "未加载", unknown = "待核实"
 }
 
 struct Job: Identifiable {
@@ -59,13 +58,12 @@ struct Job: Identifiable {
             if missing && note?.historical == true { activity = .history }
             else if missing { activity = .unknown }
             else { activity = agent?.override == "已禁用" ? .disabled : .unloaded }
-        case nil where note?.manual == true: activity = .manual
         default: activity = .unknown
         }
     }
 
     var detail: String {
-        guard let agent else { return activity == .manual ? "手动打开 · 未检查进程" : "未核实入口" }
+        guard let agent else { return "未核实入口" }
         return [agent.source, agent.trigger, agent.override, agent.state, "上次退出 " + agent.lastExit].joined(separator: " · ")
     }
 }
@@ -81,7 +79,7 @@ struct Overview {
         if ["zsh", "bash", "sh", "fish"].contains(process.name) { return "命令行会话或内联命令" }
         return process.interpreter ? "解释器进程，具体用途未知" : "—"
     }
-    var personal: [Job] { jobs.filter { $0.note != nil && $0.activity != .manual } }
+    var personal: [Job] { jobs.filter { $0.note != nil } }
     var summary: String {
         ([host.resources.description, host.heartbeat] + warnings + jobs.map {
             [$0.activity.rawValue, $0.name, $0.purpose, $0.detail].joined(separator: "  ")
@@ -106,7 +104,7 @@ struct Overview {
             let note = notes[key]
             if note?.scriptOnly == true { continue }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
-            if note?.manual == true || remaining <= 0 {
+            if remaining <= 0 {
                 jobs.append(Job(id: key, note: note, agent: nil))
                 continue
             }

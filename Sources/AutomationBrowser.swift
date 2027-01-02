@@ -34,10 +34,9 @@ struct AutomationBrowser: View {
         HStack(alignment: .top, spacing: 14) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                    ForEach(report.shortcuts) { category($0) }
+                    ForEach(report.kinds) { category($0) }
                     Divider().padding(.vertical, 7)
-                    Text("脚本清单").font(.caption.bold()).foregroundStyle(.secondary).padding(.leading, 10)
-                    ForEach(report.sources) { category($0) }
+                    ForEach(report.shortcuts) { category($0) }
                 }.padding(8)
             }
             .frame(width: 184)

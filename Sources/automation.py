@@ -170,6 +170,19 @@ def _script_path(home, job):
     return path
 
 
+def _linked_script(home, job):
+    """A job may start a dotfiles script through its command link."""
+    args = job.get('ProgramArguments') or [None]
+    program = job.get('Program') or (args[0] if isinstance(args, list) else None)
+    try:
+        path = Path(program)
+        if home in path.parents and path.is_symlink():
+            return '~/dotfiles/' + str(path.resolve(strict=True).relative_to(_root(home)))
+    except ERRORS:
+        pass
+    return None
+
+
 def _display(home, path):
     return '~/' + str(path.relative_to(home)) if home in path.parents else str(path)
 
@@ -382,7 +395,7 @@ def _hooks(home, rows, warnings, track):
             track('Hook/' + rel, HOOK_NAMES.get(rel, path.name), '\n'.join(sorted(details[1:])).encode())
         row['scriptPath'] = rel
         clients = '、'.join(dict.fromkeys(e[0] for e in entries))
-        row.update(group='AI Hooks', title=HOOK_NAMES.get(rel, path.name),
+        row.update(group='AI 触发', title=HOOK_NAMES.get(rel, path.name),
                    trigger=f'{len(entries)} 个入口 · {clients}', detail='\n'.join(details),
                    state='、'.join(sorted(issues)) or '已配置', result='实际执行待核实')
 
@@ -411,7 +424,6 @@ def collect(home, notes=None, track=None, system=None):
             warnings.append('系统启动目录 ' + name + ' 检查不完整')
         if unread:
             warnings.append('系统启动目录 ' + name + ' 读不到 ' + '、'.join(sorted(unread)[:5]))
-    disk = None
     for path, job, domain in found:
         label = job['Label']
         if not re.fullmatch(r'[a-zA-Z0-9_.-]{1,150}', label):
@@ -450,32 +462,22 @@ def collect(home, notes=None, track=None, system=None):
             if issues:
                 state += ' · ' + '、'.join(issues)
         failed = [code] if '上次失败' in state else []
-        row = dict(group='后台任务' if label.startswith(OWN) else '第三方软件',
+        row = dict(group='自动运行' if label.startswith(OWN) else '第三方软件',
                    title=_text(note, 'name', label), state=state, bytes=None, trigger=_trigger(job),
                    result=' · '.join(failed + ([evidence] if evidence else [])) or None, purpose=detail[0])
         if script:
             row['scriptPath'] = _display(home, target)
+        else:
+            linked = _linked_script(home, job)
+            if linked:
+                row['scriptPath'] = linked
         if domain is None and path.parent == home / 'Library/LaunchAgents' and managed(home, label):
             row['label'] = label
             detail.append('退役前先停用并核实依赖，保留正本')
         else:
             detail.append('只读 · 请通过原安装工具管理')
         row['detail'] = '\n'.join(detail)
-        if label == 'com.user.autoeject-idle-disks':
-            disk = row
         rows.append(row)
-    for label, note in notes.items():
-        if note.get('manual') is True:
-            rows.append(dict(group='手动工具',
-                             title=_text(note, 'name', '未命名'), state='仅登记', bytes=None,
-                             trigger='手动',
-                             purpose=_text(note, 'purpose', '用途待核实'), result='运行结果待核实',
-                             detail=_text(note, 'purpose', '用途待核实') + '\n入口与运行结果待核实'))
-            if label == 'desktop.eject':
-                _desktop_control(home, rows[-1])
-            if label == 'desktop.eject' and disk:
-                disk['detail'] += '\n关联手动工具 · ' + rows[-1]['title']
-                rows[-1]['detail'] += '\n关联后台服务 · ' + disk['title']
     try:
         _scripts(home, jobs, rows, warnings)
     except ERRORS:
@@ -490,25 +492,11 @@ def collect(home, notes=None, track=None, system=None):
     return dict(rows=rows, warnings=warnings)
 
 
-def _desktop_control(home, row):
-    name = '外接盘自动弹出管理.command'
-    script = home / 'dotfiles/mac-scripts/desktop' / name
-    link = home / 'Desktop' / name
-    try:
-        if (link.is_symlink() and link.resolve(strict=True) == script.resolve(strict=True)
-                and script.parent.resolve() == _root(home) / 'mac-scripts/desktop'
-                and not script.is_symlink() and script.is_file()):
-            row.update(state='入口已核实', scriptPath=_display(home, script),
-                       detail=row['purpose'] + '\n' + _display(home, link))
-    except ERRORS:
-        pass
-
-
 def _commands(home, folder, rows, track):
     if folder.resolve(strict=True) != folder:
         raise ValueError()
     indexed = {(home / r['scriptPath'][2:]).resolve(): r for r in rows
-               if r['group'] in ('脚本正本', 'AI Hooks')}
+               if r['group'] in ('脚本正本', 'AI 触发')}
     for path in _entries(folder, 128):
         rel = _display(home, path)
         try:
@@ -521,7 +509,7 @@ def _commands(home, folder, rows, track):
                     track(rel, path.name, os.fsencode(target))
                 linked['detail'] += '\n命令链接 · ' + rel
                 if linked['group'] == '脚本正本':
-                    linked['state'] = '有入口线索'
+                    linked['command'] = True
                 continue
             if target.stat().st_size > 262144 or not _read(target).startswith(b'#!'):
                 continue
@@ -532,7 +520,7 @@ def _commands(home, folder, rows, track):
             state = '待核实'
         if track:
             track(rel, path.name, os.fsencode(target) if state in ('可执行', '无执行权限') else state.encode())
-        rows.append(dict(group='个人命令', title=path.name, detail=rel,
+        rows.append(dict(group='手动运行', title=path.name, detail=rel,
                          trigger='手动', state=state, result='实际执行待核实'))
 
 
@@ -582,8 +570,9 @@ def _scripts(home, jobs, rows, warnings):
             if items:
                 detail.append(title + ' · ' + '、'.join(sorted(items)[:10]))
         detail.append('按文件名提示，退役前须复核引用、停用入口并留存正本')
-        rows.append(dict(group='脚本正本', title=path.name, scriptPath=rel, detail='\n'.join(detail),
-                         state='有入口线索' if refs or callers else '入口待核实', bytes=None))
+        rows.append(dict(group='脚本正本', title=path.name, scriptPath=rel, detail='\n'.join(detail), bytes=None,
+                         callers=['~/dotfiles/' + str(p.relative_to(root)) for p, text in scripts.items()
+                                  if p != path and path.name.encode() in text]))
 
 
 if __name__ == '__main__':

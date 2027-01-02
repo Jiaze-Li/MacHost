@@ -168,7 +168,7 @@ func expect(_ ok: Bool, _ message: String) {
             let send: (String) -> Bool = { messages.append($0); return true }
             var told = JobAlerts.run(failing: ["统计"], sent: [], now: noonToday, notify: send)
             told = JobAlerts.run(failing: ["统计"], sent: told, now: noonToday, notify: send)
-            expect(messages == ["后台任务失败 · 统计"], "同一失败只提醒一次")
+            expect(messages == ["自动任务失败 · 统计"], "同一失败只提醒一次")
             told = JobAlerts.run(failing: [], sent: told, now: noonToday, notify: send)
             expect(told.isEmpty, "恢复后清除记录")
             expect(JobAlerts.run(failing: ["统计"], sent: [], now: noonToday.addingTimeInterval(43200), notify: send).isEmpty

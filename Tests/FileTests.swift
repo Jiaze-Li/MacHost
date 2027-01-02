@@ -70,9 +70,9 @@ import SwiftUI
         .write(to: URL(fileURLWithPath: ".build/local-files.png"))
 
     let sampleOps = Operations(rows: [
-        .init(group: "后台任务", title: "桌面应用保护", detail: "local.desktop-guard", state: "正在运行", purpose: "检查新打开的桌面应用", trigger: "加载时、保活"),
-        .init(group: "后台任务", title: "自动整理", detail: "local.workspace-tidy", state: "上次失败", purpose: "每天整理工作区", trigger: "每天 10:30"),
-        .init(group: "AI Hooks", title: "命令护栏", detail: "~/.claude/settings.json", state: "已配置", purpose: "拦截危险命令", trigger: "工具调用前")
+        .init(group: "自动运行", title: "桌面应用保护", detail: "local.desktop-guard", state: "正在运行", purpose: "检查新打开的桌面应用", trigger: "加载时、保活"),
+        .init(group: "自动运行", title: "自动整理", detail: "local.workspace-tidy", state: "上次失败", purpose: "每天整理工作区", trigger: "每天 10:30"),
+        .init(group: "AI 触发", title: "命令护栏", detail: "~/.claude/settings.json", state: "已配置", purpose: "拦截危险命令", trigger: "工具调用前")
     ], warnings: [], changes: ["新增 · 命令护栏"])
     let browserHost = NSHostingView(rootView: AutomationBrowser(report: sampleOps, group: .constant(""), search: .constant(""), applying: false) { _, _, _ in }
         .frame(width: 860, height: 480).padding(20).background(Tone.canvas))
