@@ -22,21 +22,21 @@ enum JobAlerts {
     }
 
     static func check(now: Date = Date()) throws {
-        // The agent wakes every minute; job status only needs checking every five.
-        guard Int(now.timeIntervalSince1970 / 60) % 5 == 0, let failing = failing() else { return }
         let directory = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/MacHost")
         let file = directory.appendingPathComponent("job-alerts.json")
+        // The agent wakes every minute; job status only needs checking every five.
+        let checked = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        guard now.timeIntervalSince(checked ?? .distantPast) >= 290, let failing = failing() else { return }
         let sent = (try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))) ?? []
         let kept = run(failing: failing, sent: sent, now: now) { message in
             SystemTool.run(["/usr/bin/osascript", "-e", "on run argv", "-e",
                             "display notification (item 1 of argv) with title \"MacHost\"",
                             "-e", "end run", message], timeout: 5)?.status == 0
         }
-        if kept != sent {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(kept).write(to: file, options: .atomic)
-        }
+        // Written even when unchanged: the modification date is the last check.
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(kept).write(to: file, options: .atomic)
     }
 }

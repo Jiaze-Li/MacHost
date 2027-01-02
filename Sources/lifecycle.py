@@ -173,7 +173,8 @@ def _recent(home, system=None):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         report = inventory(home, track, system)
-        if report['warnings']:
+        # History covers the user's folder; an unreadable system entry must not freeze it.
+        if any(not w.startswith('系统启动目录') for w in report['warnings']):
             report['warnings'].append('清单不完整，未更新变更记录')
             return report
         try:
