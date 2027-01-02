@@ -163,6 +163,17 @@ func expect(_ ok: Bool, _ message: String) {
             let start = Date(timeIntervalSince1970: 1800000000)
             let high = MinuteHistory.Point(date: start, bytes: 51000000000)
             let low = MinuteHistory.Point(date: start.addingTimeInterval(1800), bytes: 29000000000)
+            let noonToday = ISO8601DateFormatter().date(from: "2027-01-01T12:00:00+08:00")!
+            var messages: [String] = []
+            let send: (String) -> Bool = { messages.append($0); return true }
+            var told = JobAlerts.run(failing: ["统计"], sent: [], now: noonToday, notify: send)
+            told = JobAlerts.run(failing: ["统计"], sent: told, now: noonToday, notify: send)
+            expect(messages == ["后台任务失败 · 统计"], "同一失败只提醒一次")
+            told = JobAlerts.run(failing: [], sent: told, now: noonToday, notify: send)
+            expect(told.isEmpty, "恢复后清除记录")
+            expect(JobAlerts.run(failing: ["统计"], sent: [], now: noonToday.addingTimeInterval(43200), notify: send).isEmpty
+                && messages.count == 1, "夜间不提醒，留到白天")
+            expect(JobAlerts.run(failing: ["统计"], sent: [], now: noonToday, notify: { _ in false }).isEmpty, "未送达则重试")
             let alerts = SpaceAlerts.due([high, low], at: low.date, sent: [:])
             expect(alerts == [.drop, .low], "半小时骤降超过 20 GB 且低于 30 GB 触发两项提醒")
             expect(SpaceAlerts.due([high, low], at: low.date, sent: [.drop: start.addingTimeInterval(30),

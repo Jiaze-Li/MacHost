@@ -36,7 +36,7 @@ struct AutomationBrowser: View {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(report.shortcuts) { category($0) }
                     Divider().padding(.vertical, 7)
-                    Text("按来源").font(.caption.bold()).foregroundStyle(.secondary).padding(.leading, 10)
+                    Text("脚本清单").font(.caption.bold()).foregroundStyle(.secondary).padding(.leading, 10)
                     ForEach(report.sources) { category($0) }
                 }.padding(8)
             }
@@ -136,7 +136,7 @@ struct AutomationBrowser: View {
     private func summary(_ row: Operations.Row) -> some View {
         let purpose = row.purpose.map { $0.hasSuffix("。") ? String($0.dropLast()) : $0 }
         let subtitle = [purpose, row.schedule].compactMap { $0 }.joined(separator: " · ")
-        let tone: Tone = row.needsAttention ? .caution : row.state == "运行中" ? .healthy : .neutral
+        let tone: Tone = row.needsAttention ? .caution : row.state == "正在运行" ? .healthy : .neutral
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {

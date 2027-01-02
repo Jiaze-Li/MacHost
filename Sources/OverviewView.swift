@@ -4,6 +4,8 @@ import SwiftUI
     @Published var disk = DiskStatus(title: "检测中", detail: "正在核实系统服务")
     @Published var overview: Overview?
     @Published var processes = Processes()
+    @Published var failedJobs: [String]?
+    private var jobsChecked = Date.distantPast
     @Published var updated = Date()
     @Published var query = ""
     @Published var showAllProcesses = false
@@ -14,9 +16,14 @@ import SwiftUI
         loading = true
         defer { loading = false }
         let resources = disk.displayed(at: Date()).reading
+        let checkJobs = Date().timeIntervalSince(jobsChecked) >= 60
         let result = await Task.detached(priority: .utility) {
-            (Overview.sample(resources: resources), Processes.sample())
+            (Overview.sample(resources: resources), Processes.sample(), checkJobs ? JobAlerts.failing() : nil)
         }.value
+        if checkJobs {
+            failedJobs = result.2
+            jobsChecked = Date()
+        }
         overview = result.0
         processes = result.1
         updated = Date()

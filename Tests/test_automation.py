@@ -43,11 +43,10 @@ class Automation(unittest.TestCase):
         row = next((r for r in result['rows'] if r.get('label') == self.label), None)
         self.assertIsNotNone(row)
         self.assertIn('每 900 秒', row['detail'])
-        self.assertIn('业务结果待核实', row['result'])
+        self.assertIsNone(row['result'])
         self.assertIn('配置脚本 · ~/dotfiles/mac-scripts/clean-build-cache.sh', row['detail'])
         self.assertIn('正本一致', row['detail'])
         self.assertIn('退出码 0', row['detail'])
-        self.assertIn('业务结果待核实', row['detail'])
         self.assertNotIn('never-publish-this', json.dumps(result))
         self.source.write_bytes(self.source.read_bytes() + b' ')
         result = collect(self.home)
@@ -74,7 +73,7 @@ class Automation(unittest.TestCase):
         self.assertIn('示例用途', rows['手动示例']['detail'])
         self.assertNotIn('secret-value', str(result))
         self.assertNotIn('never-publish-this', str(result))
-        self.assertEqual(rows[self.label]['state'], '待核实')
+        self.assertEqual(rows[self.label]['state'], '状态未知')
 
     @patch('subprocess.run', side_effect=OSError)
     def test_separate_preview_from_execution(self, _):
@@ -98,7 +97,7 @@ class Automation(unittest.TestCase):
         self.assertIn('有错误', detail())
         self.assertNotIn('private message', detail())
         log.write_text('{')
-        self.assertIn('业务结果待核实', detail())
+        self.assertNotIn('业务结果', detail())
 
     @patch('subprocess.run', side_effect=OSError)
     def test_file_scan_evidence(self, _):
@@ -115,7 +114,7 @@ class Automation(unittest.TestCase):
         self.assertIn('已过期', detail())
         report['count'] = -1
         stats.write_text(json.dumps(report))
-        self.assertIn('业务结果待核实', detail())
+        self.assertNotIn('业务结果', detail())
 
     @patch('subprocess.run', side_effect=OSError)
     def test_incomplete_inventory(self, _):
@@ -130,16 +129,16 @@ class Automation(unittest.TestCase):
             result = collect(self.home)
         self.assertTrue(result['warnings'])
         self.assertNotIn(self.label, [r.get('label') for r in result['rows']])
-        self.assertEqual({r['title'] for r in result['rows'] if r['group'] == '用户启动项'},
+        self.assertEqual({r['title'] for r in result['rows'] if r['group'] in ('后台任务', '第三方软件')},
                          {self.label, 'other'})
 
     @patch('subprocess.run')
     def test_confirm_unloaded(self, run):
         run.return_value.returncode = 113
         run.return_value.stderr = 'permission denied'
-        self.assertEqual(collect(self.home)['rows'][0]['state'], '待核实')
+        self.assertEqual(collect(self.home)['rows'][0]['state'], '状态未知')
         run.return_value.stderr = f'Could not find service "{self.label}" in domain for user gui'
-        self.assertEqual(collect(self.home)['rows'][0]['state'], '未加载')
+        self.assertEqual(collect(self.home)['rows'][0]['state'], '未启用')
 
     @patch('subprocess.run', side_effect=OSError)
     def test_shell_wrapped_jobs(self, _):
@@ -175,11 +174,11 @@ class Automation(unittest.TestCase):
                 return CompletedProcess(args, 0, f'  "{self.label}" => disabled\n')
             return CompletedProcess(args, 113, '', f'Could not find service "{self.label}" in domain')
         run.side_effect = reply
-        self.assertEqual(collect(self.home)['rows'][0]['state'], '已禁用')
+        self.assertEqual(collect(self.home)['rows'][0]['state'], '已停用')
         run.side_effect = None
         run.return_value.returncode = 0
         run.return_value.stdout = f'\tpath = {self.installed}\n\tlast exit code = 1\n'
-        self.assertEqual(collect(self.home)['rows'][0]['state'], '上次退出异常')
+        self.assertEqual(collect(self.home)['rows'][0]['state'], '上次失败')
 
     @patch('subprocess.run', side_effect=OSError)
     def test_node_entry_and_missing_dependencies(self, _):
@@ -307,6 +306,40 @@ class Automation(unittest.TestCase):
         self.assertFalse(managed(self.home, self.label))
         self.assertFalse(managed(self.home, 'local.agent-guard'))
 
+
+    @patch('subprocess.run')
+    def test_named_exit_code_is_a_failure(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = f'\tpath = {self.installed}\n\tlast exit code = 75: EX_TEMPFAIL\n'
+        row = collect(self.home)['rows'][0]
+        self.assertEqual((row['state'], row['result']), ('上次失败', '上次退出码 75'))
+
+    @patch('subprocess.run', side_effect=OSError)
+    def test_unreadable_system_entry_is_named_and_others_listed(self, _):
+        folder = self.home / 'system/LaunchAgents'
+        folder.mkdir(parents=True)
+        (folder / 'broken.plist').write_bytes(b'broken')
+        (folder / 'linked.plist').symlink_to(self.installed)
+        (folder / 'z.plist').write_bytes(plistlib.dumps(dict(Label='com.vendor.z')))
+        result = collect(self.home, system=folder.parent)
+        titles = [r['title'] for r in result['rows']]
+        self.assertIn('com.vendor.z', titles)
+        self.assertIn(self.label, titles)
+        self.assertIn('系统启动目录 LaunchAgents 读不到 broken.plist、linked.plist', result['warnings'])
+
+    @patch('subprocess.run')
+    def test_system_and_third_party_jobs(self, run):
+        system = self.home / 'system'
+        (system / 'LaunchDaemons').mkdir(parents=True)
+        own = system / 'LaunchDaemons/local.archive-lock.plist'
+        own.write_bytes(plistlib.dumps(dict(Label='local.archive-lock', KeepAlive=True)))
+        (self.agents / 'com.vendor.updater.plist').write_bytes(plistlib.dumps(dict(Label='com.vendor.updater')))
+        run.return_value.returncode = 0
+        run.return_value.stdout = f'\tpath = {own}\n\tstate = running\n'
+        rows = {r['title']: r for r in collect(self.home, system=system)['rows']}
+        self.assertEqual((rows['归档锁']['group'], rows['归档锁']['state']), ('后台任务', '正在运行'))
+        self.assertEqual(rows['com.vendor.updater']['group'], '第三方软件')
+        self.assertIn(['/bin/launchctl', 'print', 'system/local.archive-lock'], [c.args[0] for c in run.call_args_list])
 
 if __name__ == '__main__':
     unittest.main()

@@ -32,6 +32,7 @@ private struct WindowDragLayer: NSViewRepresentable {
 struct DesktopCardView: View {
     let status: DiskStatus
     let overview: Overview?
+    let failedJobs: [String]?
     let files: FileProtectionModel
     let resources: ResourceModel
     let summary: HomeSummary?
@@ -50,9 +51,6 @@ struct DesktopCardView: View {
     private var conflictCount: Int {
         guard !resources.recovering, let report = resources.report else { return 0 }
         return Set(report.skills.filter(\.conflict).map(\.name)).count
-    }
-    private var undocumentedCount: Int {
-        overview?.jobs.filter { $0.note == nil }.count ?? 0
     }
     private var growthCount: Int {
         guard let report = summary?.report, report.start != report.time else { return 0 }
@@ -235,9 +233,9 @@ struct DesktopCardView: View {
                         Divider()
                         cardRow(
                             icon: "bolt.horizontal",
-                            label: "未登记启动项",
-                            value: overview.map { "\($0.jobs.filter { $0.note == nil }.count) 条" } ?? "待核实",
-                            highlight: undocumentedCount > 0,
+                            label: "后台任务",
+                            value: failedJobs.map { $0.isEmpty ? "无失败" : "\($0.count) 个失败" } ?? "待核实",
+                            highlight: failedJobs?.isEmpty == false,
                             destination: .automation
                         )
                         Divider()

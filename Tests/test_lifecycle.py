@@ -75,6 +75,15 @@ class Lifecycle(unittest.TestCase):
         later = PROGRAM.replace("if __name__ == '__main__':", "time.time = lambda: 5000000000\nif __name__ == '__main__':")
         self.assertEqual(json.loads(self.cli('--recent', program=later))['changes'], [])
 
+    def test_unreadable_system_entry_keeps_history(self):
+        system = self.home / 'system/LaunchDaemons'
+        system.mkdir(parents=True)
+        (system / 'vendor.plist').write_bytes(b'broken')
+        program = PROGRAM.replace("Path('/Library') if", "Path(%r) if True or" % str(system.parent))
+        report = json.loads(self.cli('--recent', program=program))
+        self.assertTrue(report['warnings'])
+        self.assertIn('changes', report)
+
     def test_inventory_only_folds_exact_script_path(self):
         script = self.home / 'dotfiles/mac-scripts/demo.sh'
         other = self.home / 'dotfiles/agent-env/demo.sh'
@@ -90,7 +99,7 @@ class Lifecycle(unittest.TestCase):
         row = next(r for r in rows if r.get('label') == self.label)
         self.assertIn('启动项提及', row['detail'])
         self.assertEqual(row['trigger'], '每 900 秒')
-        self.assertIn('业务结果待核实', row['result'])
+        self.assertIsNone(row['result'])
 
     def test_single_management_row_across_moves(self):
         notes = self.park.parent / 'tasks.json'

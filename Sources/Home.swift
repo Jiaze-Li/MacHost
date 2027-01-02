@@ -63,6 +63,12 @@ struct HomePage: View {
                 nav.section = .storage
             }))
         }
+        if let failed = model.failedJobs, !failed.isEmpty {
+            items.append(("后台任务失败", failed.joined(separator: "、"), "exclamationmark.triangle", {
+                nav.automationTab = .inventory
+                nav.section = .automation
+            }))
+        }
         if undocumentedCount > 0 {
             items.append(("未登记用途的启动项", "\(undocumentedCount) 条", "bolt.horizontal", {
                 nav.automationTab = .inventory

@@ -70,8 +70,8 @@ import SwiftUI
         .write(to: URL(fileURLWithPath: ".build/local-files.png"))
 
     let sampleOps = Operations(rows: [
-        .init(group: "用户启动项", title: "桌面应用保护", detail: "local.desktop-guard", state: "运行中", purpose: "检查新打开的桌面应用", trigger: "加载时、保活"),
-        .init(group: "用户启动项", title: "自动整理", detail: "local.workspace-tidy", state: "上次退出异常", purpose: "每天整理工作区", trigger: "每天 10:30"),
+        .init(group: "后台任务", title: "桌面应用保护", detail: "local.desktop-guard", state: "正在运行", purpose: "检查新打开的桌面应用", trigger: "加载时、保活"),
+        .init(group: "后台任务", title: "自动整理", detail: "local.workspace-tidy", state: "上次失败", purpose: "每天整理工作区", trigger: "每天 10:30"),
         .init(group: "AI Hooks", title: "命令护栏", detail: "~/.claude/settings.json", state: "已配置", purpose: "拦截危险命令", trigger: "工具调用前")
     ], warnings: [], changes: ["新增 · 命令护栏"])
     let browserHost = NSHostingView(rootView: AutomationBrowser(report: sampleOps, group: .constant(""), search: .constant(""), applying: false) { _, _, _ in }
@@ -113,6 +113,7 @@ import SwiftUI
     let card = DesktopCardView(
         status: DiskStatus(title: "已启用", detail: "允许受控任务启动", free: 142_800_000_000, verified: true, caution: false),
         overview: nil,
+        failedJobs: ["本机文件统计"],
         files: model,
         resources: ResourceModel(policy: home.appending(path: "skills.json").path, home: home.path),
         summary: HomeSummary(store: LocalStore(root: home)),
