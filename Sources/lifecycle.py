@@ -138,7 +138,7 @@ def _one_row_each(rows):
     for path, script in scripts.items():
         if path in merged or script.get('command'):
             continue
-        found = list(users(path, {path}))
+        found = list({id(row): row for row in users(path, {path})}.values())
         for row in found:
             row['detail'] += '\n使用脚本 · ' + path
         if found:
@@ -181,7 +181,7 @@ def inventory(home, track=None, system=None):
                           _script_detail(home, job), _evidence(home, label)]
                 row = dict(group='自动运行', label=label, title=_text(note, 'name', label),
                            state=state, purpose=detail[0], trigger=_trigger(job), result=detail[-1],
-                           scriptPath='~/' + str(path.relative_to(home)) if path else None,
+                           scriptPath=_script_key(home, path) if path else None,
                            detail='\n'.join(filter(None, detail)))
                 rows.append(row)
             row['actions'] = actions

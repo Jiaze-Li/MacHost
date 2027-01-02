@@ -170,14 +170,28 @@ def _script_path(home, job):
     return path
 
 
+def _script_key(home, path):
+    """One name per script file, whichever alias or link reaches it."""
+    try:
+        real = path.resolve(strict=True)
+        root = _root(home)
+        if root in real.parents:
+            return '~/dotfiles/' + str(real.relative_to(root))
+        if home in real.parents:
+            return _display(home, real)
+    except ERRORS:
+        pass
+    return _display(home, path)
+
+
 def _linked_script(home, job):
-    """A job may start a dotfiles script through its command link."""
+    """A job may start a script through its command link."""
     args = job.get('ProgramArguments') or [None]
     program = job.get('Program') or (args[0] if isinstance(args, list) else None)
     try:
         path = Path(program)
         if home in path.parents and path.is_symlink():
-            return '~/dotfiles/' + str(path.resolve(strict=True).relative_to(_root(home)))
+            return _script_key(home, path)
     except ERRORS:
         pass
     return None
@@ -381,21 +395,22 @@ def _hooks(home, rows, warnings, track):
         except ERRORS:
             warnings.append(client + ' Hook 配置检查不完整')
     for path, entries in found.items():
-        rel = _display(home, path)
+        rel = _script_key(home, path)
         row = next((r for r in rows if r['group'] == '脚本正本' and r['scriptPath'] == rel), None)
         if row is None:
-            row = dict(detail=rel)
+            row = dict(detail=_display(home, path))
             rows.append(row)
         details, issues = [row['detail']], set()
         for client, event, interpreter, config in entries:
             lines, problems = _health(home, path, interpreter)
             issues.update(problems)
             details.append(' · '.join([client, event, '~/' + config] + lines))
+        shown = _display(home, path)
         if track:
-            track('Hook/' + rel, HOOK_NAMES.get(rel, path.name), '\n'.join(sorted(details[1:])).encode())
+            track('Hook/' + shown, HOOK_NAMES.get(shown, path.name), '\n'.join(sorted(details[1:])).encode())
         row['scriptPath'] = rel
         clients = '、'.join(dict.fromkeys(e[0] for e in entries))
-        row.update(group='AI 触发', title=HOOK_NAMES.get(rel, path.name),
+        row.update(group='AI 触发', title=HOOK_NAMES.get(shown, path.name),
                    trigger=f'{len(entries)} 个入口 · {clients}', detail='\n'.join(details),
                    state='、'.join(sorted(issues)) or '已配置', result='实际执行待核实')
 
@@ -466,7 +481,7 @@ def collect(home, notes=None, track=None, system=None):
                    title=_text(note, 'name', label), state=state, bytes=None, trigger=_trigger(job),
                    result=' · '.join(failed + ([evidence] if evidence else [])) or None, purpose=detail[0])
         if script:
-            row['scriptPath'] = _display(home, target)
+            row['scriptPath'] = _script_key(home, target)
         else:
             linked = _linked_script(home, job)
             if linked:

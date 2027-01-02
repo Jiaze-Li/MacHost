@@ -105,8 +105,13 @@ class Lifecycle(unittest.TestCase):
 
     def test_every_script_sits_under_what_starts_it(self):
         scripts = self.home / 'dotfiles/mac-scripts'
-        (scripts / 'job.sh').write_text('python3 helper.py')
         (scripts / 'helper.py').write_text('import deeper.py')
+        (scripts / 'second.py').write_text('import deeper.py')
+        (scripts / 'job.sh').write_text('python3 helper.py second.py')
+        (scripts / 'aliased.sh').write_text('exit 0')
+        (self.home / 'alias.sh').symlink_to(scripts / 'aliased.sh')
+        aliased = dict(Label='com.jack.alias', ProgramArguments=['/bin/bash', str(self.home / 'alias.sh')])
+        self.agent.parent.joinpath('com.jack.alias.plist').write_bytes(plistlib.dumps(aliased))
         (scripts / 'deeper.py').write_text('pass')
         (scripts / 'tool').write_text('#!/bin/sh\n')
         (scripts / 'linked.py').write_text('pass')
@@ -120,7 +125,9 @@ class Lifecycle(unittest.TestCase):
             path.write_bytes(plistlib.dumps(job))
         (self.agent.parent / 'com.jack.linked.plist').write_bytes(plistlib.dumps(other))
         rows = {r['title']: r for r in json.loads(self.cli('--inventory'))['rows']}
-        self.assertEqual(set(rows), {self.label, 'com.jack.linked', 'tool'})
+        self.assertEqual(set(rows), {self.label, 'com.jack.linked', 'com.jack.alias', 'tool'})
+        self.assertEqual(rows[self.label]['detail'].count('使用脚本 · ~/dotfiles/mac-scripts/deeper.py'), 1)
+        self.assertIn('dotfiles/mac-scripts/aliased.sh', rows['com.jack.alias']['detail'])
         for name in ('job.sh', 'helper.py', 'deeper.py'):
             self.assertIn(name, rows[self.label]['detail'])
         self.assertIn('~/.local/bin/linked', rows['com.jack.linked']['detail'])
