@@ -83,7 +83,7 @@ def _root(home):
     return root
 
 
-def _jobs(home, folder=None):
+def _jobs(home, folder=None, unread=None):
     folder = folder or home / 'Library/LaunchAgents'
     if folder.resolve(strict=True) != folder:
         raise ValueError('indirect folder')
@@ -99,9 +99,11 @@ def _jobs(home, folder=None):
                 raise ValueError('invalid job')
         except ERRORS:
             incomplete = True
+            if unread is not None:
+                unread.append(path.name)
             continue
         yield path, job
-    if incomplete:
+    if incomplete and unread is None:
         raise ValueError('partial inventory')
 
 
@@ -400,11 +402,15 @@ def collect(home, notes=None, track=None, system=None):
     for name, domain in (('LaunchDaemons', 'system'), ('LaunchAgents', None)):
         if system is None or not (system / name).is_dir():
             continue
+        # Other vendors own these files: name an unreadable one and list the rest.
+        unread = []
         try:
-            for path, job in _jobs(home, system / name):
+            for path, job in _jobs(home, system / name, unread):
                 found.append((path, job, domain))
         except ERRORS:
             warnings.append('系统启动目录 ' + name + ' 检查不完整')
+        if unread:
+            warnings.append('系统启动目录 ' + name + ' 读不到 ' + '、'.join(sorted(unread)[:5]))
     disk = None
     for path, job, domain in found:
         label = job['Label']

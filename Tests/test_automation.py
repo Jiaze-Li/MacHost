@@ -314,6 +314,19 @@ class Automation(unittest.TestCase):
         row = collect(self.home)['rows'][0]
         self.assertEqual((row['state'], row['result']), ('上次失败', '上次退出码 75'))
 
+    @patch('subprocess.run', side_effect=OSError)
+    def test_unreadable_system_entry_is_named_and_others_listed(self, _):
+        folder = self.home / 'system/LaunchAgents'
+        folder.mkdir(parents=True)
+        (folder / 'broken.plist').write_bytes(b'broken')
+        (folder / 'linked.plist').symlink_to(self.installed)
+        (folder / 'z.plist').write_bytes(plistlib.dumps(dict(Label='com.vendor.z')))
+        result = collect(self.home, system=folder.parent)
+        titles = [r['title'] for r in result['rows']]
+        self.assertIn('com.vendor.z', titles)
+        self.assertIn(self.label, titles)
+        self.assertIn('系统启动目录 LaunchAgents 读不到 broken.plist、linked.plist', result['warnings'])
+
     @patch('subprocess.run')
     def test_system_and_third_party_jobs(self, run):
         system = self.home / 'system'
